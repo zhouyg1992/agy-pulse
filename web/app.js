@@ -1,5 +1,14 @@
 // AGY Pulse — Client-side SSE telemetry, Canvas 2D topology & inspector
 
+const savedProviderFilter = (() => {
+  try {
+    const v = localStorage.getItem("agy-pulse.provider") || "all";
+    return v === "agy" || v === "codex" ? v : "all";
+  } catch {
+    return "all";
+  }
+})();
+
 const savedTheme = (() => {
   try {
     return localStorage.getItem("agy-pulse.theme") === "light" ? "light" : "dark";
@@ -18,6 +27,8 @@ const state = {
   autoFollow: true,
   autoScroll: true,
   filter: "all",
+  providerFilter: savedProviderFilter,
+  lastAutoSwitchAt: 0,
   liveState: "idle",
   modelName: "—",
   simulating: false,
@@ -32,6 +43,9 @@ const state = {
 const dom = {
   livePill: document.getElementById("live-pill"),
   livePillText: document.getElementById("live-pill-text"),
+  agentSwitch: document.getElementById("agent-switch"),
+  dotAgy: document.getElementById("dot-agy"),
+  dotCodex: document.getElementById("dot-codex"),
   sessionSelect: document.getElementById("session-select"),
   followBtn: document.getElementById("follow-btn"),
   modelBadgeText: document.getElementById("model-badge-text"),
@@ -1299,16 +1313,28 @@ function renderHeader() {
   dom.hooksDot.className = state.hooksInstalled ? "mini-dot is-on" : "mini-dot";
   dom.hooksBadgeText.textContent = state.hooksInstalled ? "Hooks + Transcript" : "Transcript Mode";
 
-  // Rebuild session dropdown preserving selection
+  // Live indicator dots on Agent Switcher
+  const agyLive = state.sessions.some((s) => sessionProvider(s) === "agy" && s.liveState !== "idle");
+  const codexLive = state.sessions.some((s) => sessionProvider(s) === "codex" && s.liveState !== "idle");
+  if (dom.dotAgy) dom.dotAgy.classList.toggle("is-live", agyLive);
+  if (dom.dotCodex) dom.dotCodex.classList.toggle("is-live", codexLive);
+
+  // Rebuild session dropdown preserving selection (filtered by providerFilter)
+  const visible = filteredSessions();
   const prevVal = state.activeSessionId;
   dom.sessionSelect.textContent = "";
-  if (state.sessions.length === 0) {
+  if (visible.length === 0) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "No sessions discovered yet";
+    opt.textContent =
+      state.providerFilter === "codex"
+        ? "No Codex sessions discovered yet"
+        : state.providerFilter === "agy"
+          ? "No AGY sessions discovered yet"
+          : "No sessions discovered yet";
     dom.sessionSelect.appendChild(opt);
   } else {
-    for (const s of state.sessions) {
+    for (const s of visible) {
       const opt = document.createElement("option");
       opt.value = s.id;
       const srcTag = s.provider === "codex" ? "[CODEX] " : "[AGY] ";
@@ -1316,7 +1342,9 @@ function renderHeader() {
       opt.textContent = `${srcTag}${prefix}${s.title || s.id.slice(0, 8)} (${s.stepCount})`;
       dom.sessionSelect.appendChild(opt);
     }
-    dom.sessionSelect.value = prevVal;
+    if (visible.some((s) => s.id === prevVal)) {
+      dom.sessionSelect.value = prevVal;
+    }
   }
 }
 
@@ -1605,10 +1633,16 @@ function connectSSE() {
     const snap = env.data || {};
     state.hooksInstalled = Boolean(snap.hooksInstalled);
     state.sessions = snap.sessions || [];
-    if (snap.activeSession && !state.simulating) {
+    if (state.simulating) return;
+    if (snap.activeSession && matchesProviderFilter(sessionProvider(snap.activeSession.summary))) {
       applySessionDetail(snap.activeSession);
     } else {
-      renderAll();
+      const matching = filteredSessions();
+      if (matching.length > 0) {
+        selectSession(matching[0].id);
+      } else {
+        renderAll();
+      }
     }
   });
 
@@ -1619,7 +1653,8 @@ function connectSSE() {
     upsertSessionSummary(summary);
     if (state.simulating) return;
 
-    if (state.autoFollow && summary.liveState !== "idle" && summary.id !== state.activeSessionId) {
+    if (summary.liveState !== "idle" && canAutoSwitch(summary.id, sessionProvider(summary))) {
+      state.lastAutoSwitchAt = performance.now();
       selectSession(summary.id);
       return;
     }
@@ -1636,7 +1671,10 @@ function connectSSE() {
     const env = JSON.parse(e.data);
     const step = env.data;
     if (!step || state.simulating) return;
-    if (state.autoFollow && step.conversationId !== state.activeSessionId) {
+    const stepSess = state.sessions.find((s) => s.id === step.conversationId);
+    const stepProv = step.provider || sessionProvider(stepSess);
+    if (canAutoSwitch(step.conversationId, stepProv)) {
+      state.lastAutoSwitchAt = performance.now();
       selectSession(step.conversationId);
       return;
     }
@@ -1916,14 +1954,90 @@ function runSimulation() {
 // ---------------------------------------------------------------------------
 // Controls & Helpers
 // ---------------------------------------------------------------------------
+function sessionProvider(s) {
+  return s && s.provider === "codex" ? "codex" : "agy";
+}
+
+function matchesProviderFilter(provider) {
+  return state.providerFilter === "all" || (provider || "agy") === state.providerFilter;
+}
+
+function filteredSessions() {
+  return state.sessions.filter((s) => matchesProviderFilter(sessionProvider(s)));
+}
+
+function setAutoFollow(enabled) {
+  state.autoFollow = Boolean(enabled);
+  dom.followBtn.classList.toggle("is-active", state.autoFollow);
+  dom.followBtn.setAttribute("aria-pressed", String(state.autoFollow));
+}
+
+function canAutoSwitch(targetId, targetProvider) {
+  if (!state.autoFollow || !targetId || targetId === state.activeSessionId) return false;
+  if (!matchesProviderFilter(targetProvider)) return false;
+  if (state.liveState === "idle") return true;
+  return performance.now() - state.lastAutoSwitchAt >= 2000;
+}
+
+function applyProviderFilter(next, switchIfNeeded = true) {
+  const valid = next === "agy" || next === "codex" ? next : "all";
+  state.providerFilter = valid;
+  try {
+    localStorage.setItem("agy-pulse.provider", valid);
+  } catch {
+    // ignore storage errors
+  }
+
+  document.querySelectorAll(".agent-chip").forEach((btn) => {
+    const active = btn.dataset.provider === valid;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+
+  if (switchIfNeeded) {
+    const cur = currentSession();
+    const curMatches = cur && matchesProviderFilter(sessionProvider(cur));
+    if (!curMatches) {
+      const matching = filteredSessions();
+      if (matching.length > 0) {
+        selectSession(matching[0].id);
+        return;
+      }
+      stopReplayAndSim();
+      state.activeSessionId = "";
+      state.liveState = "idle";
+      state.modelName = "—";
+      state.steps = [];
+      state.hooks = [];
+      state.telemetry = null;
+      state.lastActivityText =
+        valid === "codex"
+          ? "No Codex sessions discovered yet"
+          : valid === "agy"
+            ? "No AGY sessions discovered yet"
+            : "No sessions discovered yet";
+      renderAll();
+      return;
+    }
+  }
+  renderHeader();
+}
+
+document.querySelectorAll(".agent-chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    applyProviderFilter(btn.dataset.provider, true);
+  });
+});
+
+applyProviderFilter(state.providerFilter, false);
+
 dom.sessionSelect.addEventListener("change", (e) => {
+  setAutoFollow(false);
   selectSession(e.target.value);
 });
 
 dom.followBtn.addEventListener("click", () => {
-  state.autoFollow = !state.autoFollow;
-  dom.followBtn.classList.toggle("is-active", state.autoFollow);
-  dom.followBtn.setAttribute("aria-pressed", String(state.autoFollow));
+  setAutoFollow(!state.autoFollow);
 });
 
 dom.autoscrollBtn.addEventListener("click", () => {
