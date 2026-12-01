@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
 func TestWatcherHandlesPartialLinesAndLargePayloads(t *testing.T) {

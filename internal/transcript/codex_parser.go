@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
 type codexEnvelope struct {

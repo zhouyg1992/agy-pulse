@@ -14,11 +14,13 @@ import (
 	"syscall"
 	"time"
 
-	"agy-pulse/internal/hooks"
-	"agy-pulse/internal/server"
-	"agy-pulse/internal/transcript"
-	"agy-pulse/web"
+	"github.com/zhouyg1992/agy-pulse/internal/hooks"
+	"github.com/zhouyg1992/agy-pulse/internal/server"
+	"github.com/zhouyg1992/agy-pulse/internal/transcript"
+	"github.com/zhouyg1992/agy-pulse/web"
 )
+
+var version = "0.1.0"
 
 const defaultAddr = "127.0.0.1:4318"
 const defaultURL = "http://" + defaultAddr
@@ -29,6 +31,15 @@ func main() {
 	}
 
 	sub := os.Args[1]
+	switch sub {
+	case "version", "-v", "--version":
+		fmt.Printf("agy-pulse %s\n", version)
+		os.Exit(0)
+	case "help", "-h", "--help":
+		printUsage()
+		os.Exit(0)
+	}
+
 	if strings.HasPrefix(sub, "-") {
 		os.Exit(runServe(os.Args[1:]))
 	}
@@ -44,9 +55,6 @@ func main() {
 		os.Exit(runUninstallHooks(os.Args[2:]))
 	case "statusline-tee":
 		os.Exit(runStatusLineTee(os.Args[2:]))
-	case "help", "-h", "--help":
-		printUsage()
-		os.Exit(0)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", sub)
 		printUsage()
@@ -241,5 +249,6 @@ Usage:
   agy-pulse install-hooks [--hooks-file ~/.gemini/config/hooks.json] [--url http://127.0.0.1:4318]
   agy-pulse uninstall-hooks [--hooks-file ~/.gemini/config/hooks.json]
   agy-pulse statusline-tee [--url http://127.0.0.1:4318] -- <cmd> [args...]
+  agy-pulse version
 `)
 }

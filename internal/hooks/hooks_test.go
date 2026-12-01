@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
 func TestInstallAndUninstallHooksPreservesOtty(t *testing.T) {

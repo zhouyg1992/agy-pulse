@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
 func TestCodexParserFullTurnWithToolsAndUsage(t *testing.T) {

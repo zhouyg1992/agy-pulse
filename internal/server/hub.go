@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
 const (

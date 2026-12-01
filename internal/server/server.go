@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
 // NewHandler builds the HTTP router for AGY Pulse API, SSE stream, and embedded web UI.
