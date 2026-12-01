@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"agy-pulse/internal/hooks"
+	"agy-pulse/internal/server"
+	"agy-pulse/internal/transcript"
+	"agy-pulse/web"
+)
+
+const defaultAddr = "127.0.0.1:4318"
+const defaultURL = "http://" + defaultAddr
+
+func main() {
+	if len(os.Args) < 2 {
+		os.Exit(runServe(nil))
+	}
+
+	sub := os.Args[1]
+	if strings.HasPrefix(sub, "-") {
+		os.Exit(runServe(os.Args[1:]))
+	}
+
+	switch sub {
+	case "serve":
+		os.Exit(runServe(os.Args[2:]))
+	case "hook":
+		os.Exit(runHook(os.Args[2:]))
+	case "install-hooks":
+		os.Exit(runInstallHooks(os.Args[2:]))
+	case "uninstall-hooks":
+		os.Exit(runUninstallHooks(os.Args[2:]))
+	case "statusline-tee":
+		os.Exit(runStatusLineTee(os.Args[2:]))
+	case "help", "-h", "--help":
+		printUsage()
+		os.Exit(0)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", sub)
+		printUsage()
+		os.Exit(2)
+	}
+}
+
+func runServe(args []string) int {
+	fsFlags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	addr := fsFlags.String("addr", defaultAddr, "HTTP listen address (host:port)")
+	brainDirsFlag := fsFlags.String("brain-dir", "", "Comma-separated brain directories to watch (defaults to ~/.gemini/antigravity-cli/brain)")
+	devWeb := fsFlags.String("dev-web", "", "Serve web assets from local directory instead of embedded FS")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+
+	var brainDirs []string
+	if strings.TrimSpace(*brainDirsFlag) != "" {
+		for _, p := range strings.Split(*brainDirsFlag, ",") {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				brainDirs = append(brainDirs, trimmed)
+			}
+		}
+	} else {
+		brainDirs = transcript.DefaultBrainDirs()
+	}
+
+	hooksInstalled := hooks.IsInstalled(hooks.DefaultHooksFilePath())
+	hub := server.NewHub(hooksInstalled)
+
+	watcher := transcript.NewWatcher(brainDirs, hub.IngestSteps)
+	if err := watcher.SyncInitial(); err != nil {
+		fmt.Fprintf(os.Stderr, "initial transcript sync warning: %v\n", err)
+	}
+
+	var staticFS fs.FS = web.Assets
+	if strings.TrimSpace(*devWeb) != "" {
+		staticFS = os.DirFS(*devWeb)
+	}
+
+	httpServer := &http.Server{
+		Addr:              *addr,
+		Handler:           server.NewHandler(hub, staticFS),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go watcher.Run(ctx)
+
+	go func() {
+		pingTicker := time.NewTicker(15 * time.Second)
+		defer pingTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pingTicker.C:
+				hub.DecayStaleStates()
+				hub.BroadcastPing()
+			}
+		}
+	}()
+
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutCtx)
+	}()
+
+	fmt.Printf("AGY Pulse running at http://%s\n", *addr)
+	fmt.Printf("Watching brain dir(s): %s\n", strings.Join(brainDirs, ", "))
+	fmt.Printf("Hooks installed: %v\n", hooksInstalled)
+
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runHook(args []string) int {
+	fsFlags := flag.NewFlagSet("hook", flag.ContinueOnError)
+	targetURL := fsFlags.String("url", defaultURL, "AGY Pulse server URL")
+	if err := fsFlags.Parse(args); err != nil {
+		fmt.Println("{}")
+		return 0
+	}
+	eventName := ""
+	if fsFlags.NArg() > 0 {
+		eventName = fsFlags.Arg(0)
+	}
+	_ = hooks.SendHook(eventName, os.Stdin, os.Stdout, *targetURL)
+	return 0
+}
+
+func runInstallHooks(args []string) int {
+	fsFlags := flag.NewFlagSet("install-hooks", flag.ContinueOnError)
+	hooksFile := fsFlags.String("hooks-file", hooks.DefaultHooksFilePath(), "Path to hooks.json")
+	targetURL := fsFlags.String("url", defaultURL, "AGY Pulse server URL")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resolve executable path: %v\n", err)
+		return 1
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+
+	urlArg := ""
+	if *targetURL != defaultURL {
+		urlArg = *targetURL
+	}
+	if err := hooks.InstallHooks(*hooksFile, exe, urlArg); err != nil {
+		fmt.Fprintf(os.Stderr, "install hooks failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("Installed agy-pulse hooks into %s (preserved all existing hooks).\n", *hooksFile)
+	return 0
+}
+
+func runUninstallHooks(args []string) int {
+	fsFlags := flag.NewFlagSet("uninstall-hooks", flag.ContinueOnError)
+	hooksFile := fsFlags.String("hooks-file", hooks.DefaultHooksFilePath(), "Path to hooks.json")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+	if err := hooks.UninstallHooks(*hooksFile); err != nil {
+		fmt.Fprintf(os.Stderr, "uninstall hooks failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("Removed agy-pulse hooks from %s.\n", *hooksFile)
+	return 0
+}
+
+func runStatusLineTee(args []string) int {
+	fsFlags := flag.NewFlagSet("statusline-tee", flag.ContinueOnError)
+	targetURL := fsFlags.String("url", defaultURL, "AGY Pulse server URL")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+	downstream := fsFlags.Args()
+	if err := hooks.StatusLineTee(os.Stdin, os.Stdout, os.Stderr, *targetURL, downstream); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func printUsage() {
+	fmt.Print(`AGY Pulse — Real-time sidecar telemetry dashboard for agy CLI
+
+Usage:
+  agy-pulse [serve] [--addr 127.0.0.1:4318] [--brain-dir <dir>] [--dev-web <dir>]
+  agy-pulse hook <EventName> [--url http://127.0.0.1:4318]
+  agy-pulse install-hooks [--hooks-file ~/.gemini/config/hooks.json] [--url http://127.0.0.1:4318]
+  agy-pulse uninstall-hooks [--hooks-file ~/.gemini/config/hooks.json]
+  agy-pulse statusline-tee [--url http://127.0.0.1:4318] -- <cmd> [args...]
+`)
+}

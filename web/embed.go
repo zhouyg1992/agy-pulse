@@ -1,0 +1,8 @@
+package web
+
+import "embed"
+
+// Assets embeds the compiled web dashboard files into the agy-pulse binary.
+//
+//go:embed index.html styles.css app.js
+var Assets embed.FS
