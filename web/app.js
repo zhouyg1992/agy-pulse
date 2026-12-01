@@ -238,7 +238,7 @@ function getLayout(w, h) {
     y: axisY,
     r: Math.min(40, w * 0.054, h * 0.12),
     label: isCodex ? "CODEX CORE" : "AGY CORE",
-    sub: "Orchestrator",
+    sub: isCodex ? "Runtime" : "Orchestrator",
   };
   const llm = {
     x: w * 0.76,
@@ -1210,8 +1210,10 @@ requestAnimationFrame(renderFrame);
 function triggerStepAnimation(step) {
   const now = performance.now();
   if (step.kind === "user_input") {
+    const sess = currentSession();
+    const isCodex = step.provider === "codex" || (sess && sess.provider === "codex");
     state.llmThinkingUntil = now + 1800;
-    state.lastActivityText = "Prompt sent to AGY orchestrator";
+    state.lastActivityText = isCodex ? "Prompt sent to Codex" : "Prompt sent to AGY orchestrator";
     spawnParticleBurst("user", "agy", COLORS.cyan, 1, 0, 0.028, 2.4);
     setTimeout(() => {
       spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
