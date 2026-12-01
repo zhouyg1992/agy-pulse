@@ -989,6 +989,19 @@ body {
     flex-wrap: wrap;
     padding: 8px 12px;
   }
+
+  .workspace {
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+
+  .topology-panel {
+    min-height: 320px;
+  }
+
+  .inspector-panel {
+    min-height: 420px;
+  }
 }
 
 .auth-overlay {
@@ -1112,18 +1125,4 @@ body {
 
 .auth-error.is-hidden {
   display: none;
-}
-
-  .workspace {
-    grid-template-columns: 1fr;
-    overflow: visible;
-  }
-
-  .topology-panel {
-    min-height: 320px;
-  }
-
-  .inspector-panel {
-    min-height: 420px;
-  }
 }
