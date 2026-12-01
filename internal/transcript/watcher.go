@@ -40,6 +40,7 @@ type discoveredTranscript struct {
 	provider string
 	path     string
 	modTime  time.Time
+	size     int64
 }
 
 // Watcher incrementally tails transcript.jsonl and Codex rollout JSONL files.
@@ -53,6 +54,7 @@ type Watcher struct {
 	mu           sync.Mutex
 	files        map[string]*fileState // keyed by conversation ID
 	ignoredPaths map[string]bool
+	synced       bool
 }
 
 // NewWatcher creates a new Watcher for the provided Antigravity brain root directories.
@@ -101,20 +103,78 @@ func DefaultCodexDirs() []string {
 	return nil
 }
 
-// SyncInitial discovers up to the N most recently modified transcripts and reads them from byte 0.
+// SyncInitial discovers up to N most recent transcripts (balanced across providers)
+// and reads them from byte 0, while recording baseline offsets for all older sessions
+// so PollOnce does not treat historical sessions as live activity.
 func (w *Watcher) SyncInitial() error {
 	found := w.discoverTranscripts()
 	sort.Slice(found, func(i, j int) bool {
 		return found[i].modTime.After(found[j].modTime)
 	})
-	if len(found) > w.initialMaxSess {
-		found = found[:w.initialMaxSess]
+	toLoad, skipped := partitionInitialTranscripts(found, w.initialMaxSess)
+
+	// Record current EOF offsets for skipped historical transcripts so PollOnce only reads future appends.
+	w.mu.Lock()
+	for _, item := range skipped {
+		if _, exists := w.files[item.convID]; !exists {
+			w.files[item.convID] = &fileState{
+				path:     item.path,
+				convID:   item.convID,
+				provider: item.provider,
+				offset:   item.size,
+				parser:   newLineParser(item.convID, item.provider),
+			}
+		}
 	}
-	// Process oldest first among the top N so session order / updates settle nicely.
-	for i := len(found) - 1; i >= 0; i-- {
-		w.processFile(found[i], true)
+	w.synced = true
+	w.mu.Unlock()
+
+	// Process oldest first among the selected recent sessions so session order / updates settle nicely.
+	for i := len(toLoad) - 1; i >= 0; i-- {
+		w.processFile(toLoad[i], true)
 	}
 	return nil
+}
+
+func partitionInitialTranscripts(found []discoveredTranscript, limit int) (toLoad, skipped []discoveredTranscript) {
+	if limit <= 0 || len(found) <= limit {
+		return found, nil
+	}
+	picked := make([]bool, len(found))
+	perProviderQuota := limit / 2
+	if perProviderQuota < 1 {
+		perProviderQuota = 1
+	}
+	counts := make(map[string]int)
+
+	for i, item := range found {
+		if len(toLoad) >= limit {
+			break
+		}
+		if counts[item.provider] < perProviderQuota {
+			picked[i] = true
+			counts[item.provider]++
+			toLoad = append(toLoad, item)
+		}
+	}
+	for i, item := range found {
+		if len(toLoad) >= limit {
+			break
+		}
+		if !picked[i] {
+			picked[i] = true
+			toLoad = append(toLoad, item)
+		}
+	}
+	sort.Slice(toLoad, func(i, j int) bool {
+		return toLoad[i].modTime.After(toLoad[j].modTime)
+	})
+	for i, item := range found {
+		if !picked[i] {
+			skipped = append(skipped, item)
+		}
+	}
+	return toLoad, skipped
 }
 
 // PollOnce scans for newly updated transcripts and emits any newly appended complete lines.
@@ -128,9 +188,14 @@ func (w *Watcher) PollOnce() {
 	}
 }
 
-// Run performs an initial sync and then polls until ctx is cancelled.
+// Run performs an initial sync (if not yet synced) and then polls until ctx is cancelled.
 func (w *Watcher) Run(ctx context.Context) {
-	_ = w.SyncInitial()
+	w.mu.Lock()
+	alreadySynced := w.synced
+	w.mu.Unlock()
+	if !alreadySynced {
+		_ = w.SyncInitial()
+	}
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
 	for {
@@ -176,6 +241,7 @@ func (w *Watcher) discoverTranscripts() []discoveredTranscript {
 				provider: "agy",
 				path:     tPath,
 				modTime:  info.ModTime(),
+				size:     info.Size(),
 			})
 		}
 	}
@@ -209,6 +275,7 @@ func (w *Watcher) discoverTranscripts() []discoveredTranscript {
 				provider: "codex",
 				path:     path,
 				modTime:  info.ModTime(),
+				size:     info.Size(),
 			})
 			return nil
 		})

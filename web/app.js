@@ -29,6 +29,7 @@ const state = {
   filter: "all",
   providerFilter: savedProviderFilter,
   lastAutoSwitchAt: 0,
+  lastActiveEventAt: 0,
   liveState: "idle",
   modelName: "—",
   simulating: false,
@@ -1659,6 +1660,7 @@ function connectSSE() {
       return;
     }
     if (summary.id === state.activeSessionId) {
+      state.lastActiveEventAt = performance.now();
       state.liveState = summary.liveState || "idle";
       if (summary.model) state.modelName = summary.model;
       if (summary.lastActivity) state.lastActivityText = summary.lastActivity;
@@ -1680,6 +1682,7 @@ function connectSSE() {
     }
     if (step.conversationId !== state.activeSessionId) return;
 
+    state.lastActiveEventAt = performance.now();
     state.steps.push(step);
     triggerStepAnimation(step);
     renderWaterfall();
@@ -1692,6 +1695,7 @@ function connectSSE() {
     if (!hook || state.simulating) return;
     if (hook.conversationId !== state.activeSessionId) return;
 
+    state.lastActiveEventAt = performance.now();
     state.hooks.push(hook);
     triggerHookAnimation(hook);
     renderTimeline();
@@ -1708,6 +1712,8 @@ function connectSSE() {
   });
 }
 
+let selectSeq = 0;
+
 function applySessionDetail(detail) {
   state.activeSessionId = detail.summary.id;
   state.liveState = detail.summary.liveState || "idle";
@@ -1716,16 +1722,19 @@ function applySessionDetail(detail) {
   state.hooks = detail.hooks || [];
   state.telemetry = detail.telemetry || detail.summary.telemetry || null;
   state.lastActivityText = detail.summary.lastActivity || "Synced session history";
+  state.lastActiveEventAt = performance.now();
   renderAll();
 }
 
 async function selectSession(id) {
   stopReplayAndSim();
   if (!id) return;
+  const reqSeq = ++selectSeq;
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
-    if (!res.ok) return;
+    if (!res.ok || reqSeq !== selectSeq) return;
     const detail = await res.json();
+    if (reqSeq !== selectSeq) return;
     applySessionDetail(detail);
   } catch (err) {
     console.error("Failed to fetch session:", err);
@@ -1975,8 +1984,9 @@ function setAutoFollow(enabled) {
 function canAutoSwitch(targetId, targetProvider) {
   if (!state.autoFollow || !targetId || targetId === state.activeSessionId) return false;
   if (!matchesProviderFilter(targetProvider)) return false;
-  if (state.liveState === "idle") return true;
-  return performance.now() - state.lastAutoSwitchAt >= 2000;
+  const now = performance.now();
+  if (state.liveState !== "idle" && now - state.lastActiveEventAt < 5000) return false;
+  return now - state.lastAutoSwitchAt >= 2000;
 }
 
 function applyProviderFilter(next, switchIfNeeded = true) {
