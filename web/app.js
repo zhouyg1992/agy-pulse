@@ -1,16 +1,5 @@
 // AGY Pulse — Client-side SSE telemetry, Canvas 2D topology & inspector
 
-const VALID_LLM_STYLES = new Set(["pointcloud", "brain3d", "singularity", "reactor"]);
-const DRAGGABLE_3D_STYLES = new Set(["pointcloud", "brain3d"]);
-const savedLlmStyle = (() => {
-  try {
-    const v = localStorage.getItem("agy-pulse.llm-style") || "pointcloud";
-    return VALID_LLM_STYLES.has(v) ? v : "pointcloud";
-  } catch {
-    return "pointcloud";
-  }
-})();
-
 const savedTheme = (() => {
   try {
     return localStorage.getItem("agy-pulse.theme") === "light" ? "light" : "dark";
@@ -35,7 +24,6 @@ const state = {
   replayTimers: [],
   activeTools: new Map(), // category -> { name, expiresAt }
   llmThinkingUntil: 0,
-  llmStyle: savedLlmStyle,
   theme: savedTheme,
   lastActivityText: "Waiting for live agy activity…",
 };
@@ -182,27 +170,55 @@ function classifyTool(name) {
 }
 
 function getLayout(w, h) {
-  const user = { x: w * 0.14, y: h * 0.5, r: Math.min(34, w * 0.048), label: "USER", sub: "Terminal" };
-  const agy = { x: w * 0.45, y: h * 0.5, r: Math.min(44, w * 0.062), label: "AGY CORE", sub: "Orchestrator" };
+  const axisY = h * 0.41;
+  const user = {
+    x: w * 0.11,
+    y: axisY,
+    r: Math.min(24, w * 0.032, h * 0.08),
+    label: "USER",
+    sub: "Terminal",
+  };
+  const agy = {
+    x: w * 0.38,
+    y: axisY,
+    r: Math.min(40, w * 0.054, h * 0.12),
+    label: "AGY CORE",
+    sub: "Orchestrator",
+  };
   const llm = {
-    x: w * 0.75,
-    y: h * 0.39,
-    r: Math.min(42, w * 0.056, h * 0.13),
+    x: w * 0.76,
+    y: axisY,
+    r: Math.min(46, w * 0.062, h * 0.14),
     label: "LLM ENGINE",
     sub: shortModel(state.modelName),
   };
-  const tool = {
-    x: w * 0.77,
-    y: h * 0.78,
-    r: Math.min(35, w * 0.048, h * 0.11),
-    label: "TOOL",
-    sub: "Execution",
-  };
-  return { user, agy, llm, tool };
+
+  const dockY = h * 0.85;
+  const dockStartX = w * 0.13;
+  const dockEndX = w * 0.63;
+  const slotW = Math.min(76, Math.max(52, w * 0.095));
+  const slotH = 26;
+  const toolDock = SATELLITES.map((sat, idx) => {
+    const frac = SATELLITES.length > 1 ? idx / (SATELLITES.length - 1) : 0.5;
+    return {
+      key: sat.key,
+      label: sat.label,
+      x: dockStartX + (dockEndX - dockStartX) * frac,
+      y: dockY,
+      w: slotW,
+      h: slotH,
+    };
+  });
+  const toolMap = Object.create(null);
+  for (const slot of toolDock) {
+    toolMap[slot.key] = slot;
+  }
+
+  return { user, agy, llm, toolDock, toolMap };
 }
 
 // ---------------------------------------------------------------------------
-// LLM Engine Visual State & Precomputed Geometries
+// LLM Engine Visual State & Precomputed Geometries (M1–M5)
 // ---------------------------------------------------------------------------
 const neuralState = {
   activity: 0.1,
@@ -211,6 +227,8 @@ const neuralState = {
   spinSpeed: 0.004,
   lastFrameMs: 0,
   lastConduitPulse: 0,
+  impactPower: 0,
+  impactPhase: 0,
 };
 
 const drag3D = {
@@ -238,132 +256,15 @@ function getLiveCacheRatio() {
   return 0.28;
 }
 
-function triggerNeuralSurge(count = 10) {
-  neuralState.activity = Math.max(neuralState.activity, 0.95);
-  const cyanChance = getLiveCacheRatio();
-  if (brain3D && brain3D.nodes.length > 0) {
-    for (let i = 0; i < Math.min(count, 10); i++) {
-      const idx = Math.floor(Math.random() * brain3D.nodes.length);
-      fire3DSynapse(idx, Math.random() < cyanChance ? COLORS.cyan : COLORS.amberHot);
-    }
-  }
+function triggerNeuralSurge(power = 0.85) {
+  const scaled = power > 1 ? Math.min(1, power / 14) : power;
+  neuralState.activity = Math.max(neuralState.activity, 0.92);
+  neuralState.spinSpeed = Math.max(neuralState.spinSpeed, 0.085);
+  neuralState.impactPower = Math.max(neuralState.impactPower, Math.max(0.55, scaled));
+  neuralState.impactPhase = 0;
 }
 
-// Precomputed sculpted twin-hemisphere 78-node 3D Brain for "3D Brain" mode
-const brain3D = (() => {
-  const outerCount = 64;
-  const innerCount = 14;
-  const nodes = [];
-  const golden = Math.PI * (3 - Math.sqrt(5));
-
-  for (let i = 0; i < outerCount; i++) {
-    const y0 = 1 - (i / (outerCount - 1)) * 2;
-    const r0 = Math.sqrt(Math.max(0, 1 - y0 * y0));
-    const theta = golden * i;
-
-    let x = Math.cos(theta) * r0;
-    let y = y0;
-    let z = Math.sin(theta) * r0;
-
-    // Sculpt brain proportions: wider front-to-back, slightly flatter bottom, twin hemispheres
-    x *= 1.08;
-    y *= 0.86;
-    z *= 1.18;
-
-    const hemi = x >= 0 ? 1 : -1;
-    // Subtle longitudinal midline fissure indent along top & front
-    if (Math.abs(x) < 0.24 && y < 0.32) {
-      y += 0.14 * (1 - Math.abs(x) / 0.24);
-    }
-    // Gentle hemisphere separation + organic cortical fold ripple
-    x += hemi * 0.06;
-    const fold = 1 + 0.055 * Math.sin(theta * 5 + y0 * 4);
-    x *= fold;
-    y *= fold;
-    z *= fold;
-
-    nodes.push({
-      x,
-      y,
-      z,
-      hemisphere: hemi,
-      isCore: false,
-      activation: 0,
-      neighbors: [],
-    });
-  }
-
-  // Deep sub-cortical & corpus-callosum bridge nodes linking left & right hemispheres
-  for (let i = 0; i < innerCount; i++) {
-    const y0 = 1 - ((i + 0.5) / innerCount) * 2;
-    const r0 = Math.sqrt(Math.max(0, 1 - y0 * y0));
-    const theta = golden * (i + 3);
-    const shell = 0.44;
-    const x = Math.cos(theta) * r0 * shell * 1.1;
-    nodes.push({
-      x,
-      y: y0 * shell * 0.85,
-      z: Math.sin(theta) * r0 * shell * 1.15,
-      hemisphere: x >= 0 ? 1 : -1,
-      isCore: true,
-      activation: 0,
-      neighbors: [],
-    });
-  }
-
-  const edges = [];
-  const seen = new Set();
-  for (let i = 0; i < nodes.length; i++) {
-    const cand = [];
-    for (let j = 0; j < nodes.length; j++) {
-      if (i === j) continue;
-      const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y, nodes[i].z - nodes[j].z);
-      if (d <= 0.62) cand.push({ j, d });
-    }
-    cand.sort((a, b) => a.d - b.d);
-    const cap = nodes[i].isCore ? 5 : 4;
-    for (let k = 0; k < Math.min(cap, cand.length); k++) {
-      const j = cand[k].j;
-      const a = Math.min(i, j);
-      const b = Math.max(i, j);
-      const key = `${a}-${b}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const eIdx = edges.length;
-      edges.push({ a, b });
-      nodes[a].neighbors.push({ eIdx, to: b });
-      nodes[b].neighbors.push({ eIdx, to: a });
-    }
-  }
-
-  return {
-    nodes,
-    edges,
-    pulses: [],
-    sparks: [],
-    lastFire: 0,
-  };
-})();
-
-function fire3DSynapse(fromIdx, color) {
-  const n = brain3D.nodes[fromIdx];
-  if (!n || n.neighbors.length === 0 || brain3D.pulses.length >= 44) return;
-  n.activation = 1.0;
-  const pick = n.neighbors[Math.floor(Math.random() * n.neighbors.length)];
-  const edge = brain3D.edges[pick.eIdx];
-  const cyanChance = getLiveCacheRatio();
-  brain3D.pulses.push({
-    eIdx: pick.eIdx,
-    dir: edge.a === fromIdx ? 1 : -1,
-    t: 0,
-    speed: 0.06 + Math.random() * 0.036,
-    color: color || (Math.random() < cyanChance ? COLORS.cyan : COLORS.amberHot),
-    depth: 0,
-    trail: [],
-  });
-}
-
-// Precomputed 950-point Stippled 3D Point-Cloud Sphere for "Point Cloud" mode
+// Precomputed 950-point Stippled 3D Point-Cloud Sphere for LLM ENGINE
 const pointCloudNet = (() => {
   const pts = [];
   const golden = Math.PI * (3 - Math.sqrt(5));
@@ -431,33 +332,6 @@ const pointCloudNet = (() => {
   return pts;
 })();
 
-// Precomputed accretion disk particles for "Singularity" mode
-const singularityDisk = Array.from({ length: 78 }, (_, i) => ({
-  radius: 1.08 + ((i * 19) % 78) / 78 * 1.18,
-  angle: (i / 78) * Math.PI * 2 + (i % 3) * 0.4,
-  speed: 0.02 + (1 / (1 + (i % 12) * 0.16)) * 0.045,
-  size: 1.3 + (i % 4) * 0.55,
-  isCyan: i % 4 === 0,
-}));
-
-// Precomputed 19 hexagonal honeycomb cells for "Reactor" mode
-const reactorCells = (() => {
-  const cells = [];
-  for (let q = -2; q <= 2; q++) {
-    for (let r = -2; r <= 2; r++) {
-      if (Math.abs(q + r) <= 2) {
-        const ring = Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
-        cells.push({
-          x: Math.sqrt(3) * (q + r / 2),
-          y: 1.5 * r,
-          ring,
-        });
-      }
-    }
-  }
-  return cells;
-})();
-
 function edgeCurve(from, to, bend = 0) {
   const mx = (from.x + to.x) * 0.5;
   const my = (from.y + to.y) * 0.5;
@@ -474,6 +348,59 @@ function edgeCurve(from, to, bend = 0) {
     x1: to.x,
     y1: to.y,
   };
+}
+
+function edgePairKey(a, b) {
+  if ((a === "user" && b === "agy") || (a === "agy" && b === "user")) return "user-agy";
+  if ((a === "agy" && b === "llm") || (a === "llm" && b === "agy")) return "agy-llm";
+  if (a === "agy" && b.startsWith("tool:")) return `agy-${b}`;
+  if (b === "agy" && a.startsWith("tool:")) return `agy-${a}`;
+  return [a, b].sort().join("-");
+}
+
+function resolveAnchorPort(layout, key, role) {
+  if (key === "user") {
+    return { x: layout.user.x + layout.user.r + 4, y: layout.user.y };
+  }
+  if (key === "agy") {
+    if (role === "to-user") return { x: layout.agy.x - (layout.agy.r + 4), y: layout.agy.y };
+    if (role === "to-llm") return { x: layout.agy.x + (layout.agy.r + 4), y: layout.agy.y };
+    return { x: layout.agy.x, y: layout.agy.y + (layout.agy.r + 4) };
+  }
+  if (key === "llm") {
+    return { x: layout.llm.x - layout.llm.r * 1.56, y: layout.llm.y };
+  }
+  if (key.startsWith("tool:")) {
+    const slot = layout.toolMap[key.slice(5)];
+    if (!slot) return null;
+    return { x: slot.x, y: slot.y - slot.h * 0.5 - 2 };
+  }
+  return layout[key] || null;
+}
+
+function getConduitCurve(layout, fromKey, toKey) {
+  if ((fromKey === "user" && toKey === "agy") || (fromKey === "agy" && toKey === "user")) {
+    const pFrom = fromKey === "user" ? resolveAnchorPort(layout, "user") : resolveAnchorPort(layout, "agy", "to-user");
+    const pTo = toKey === "user" ? resolveAnchorPort(layout, "user") : resolveAnchorPort(layout, "agy", "to-user");
+    return edgeCurve(pFrom, pTo, 0);
+  }
+  if ((fromKey === "agy" && toKey === "llm") || (fromKey === "llm" && toKey === "agy")) {
+    const pAgy = resolveAnchorPort(layout, "agy", "to-llm");
+    const pLlm = resolveAnchorPort(layout, "llm");
+    return fromKey === "agy" ? edgeCurve(pAgy, pLlm, 0) : edgeCurve(pLlm, pAgy, 0);
+  }
+  if ((fromKey === "agy" && toKey.startsWith("tool:")) || (toKey === "agy" && fromKey.startsWith("tool:"))) {
+    const toolKey = fromKey.startsWith("tool:") ? fromKey : toKey;
+    const pAgy = resolveAnchorPort(layout, "agy", "to-tool");
+    const pTool = resolveAnchorPort(layout, toolKey);
+    if (!pTool) return null;
+    const baseBend = (pTool.x - layout.agy.x) * -0.1;
+    return fromKey === "agy" ? edgeCurve(pAgy, pTool, baseBend) : edgeCurve(pTool, pAgy, -baseBend);
+  }
+  const from = layout[fromKey];
+  const to = layout[toKey];
+  if (!from || !to) return null;
+  return edgeCurve(from, to, 0);
 }
 
 function evalBezier(c, t) {
@@ -494,36 +421,60 @@ function evalBezierTangent(c, t) {
   return { tx, ty, nx: -ty, ny: tx };
 }
 
-function spawnParticleBurst(fromKey, toKey, color, count = 6, bend = 0, speed = 0.022, size = 3.2) {
+function spawnParticleBurst(fromKey, toKey, color, count = 1, _bend = 0, speed = 0.028, size = 2.4) {
   const layout = getLayout(canvasW, canvasH);
-  const from = layout[fromKey];
-  const to = layout[toKey];
-  if (!from || !to) return;
-  const curve = edgeCurve(from, to, bend);
-  for (let i = 0; i < count; i++) {
+  const curve = getConduitCurve(layout, fromKey, toKey);
+  if (!curve) return;
+  const edgeId = edgePairKey(fromKey, toKey);
+  const dirKey = `${fromKey}->${toKey}`;
+
+  // Anti-clumping guard: never stack pulses inside t < 0.35 on the same directed rail
+  const tooClose = particles.some((pt) => pt.dirKey === dirKey && pt.t < 0.35);
+  if (tooClose) return;
+
+  const pulseCount = Math.max(1, Math.min(2, count > 8 ? 2 : 1));
+  for (let i = 0; i < pulseCount; i++) {
     particles.push({
       curve,
-      t: -i * 0.09,
-      speed: speed * (0.9 + Math.random() * 0.25),
+      edgeId,
+      dirKey,
+      t: -i * 0.44,
+      speed: Math.max(0.024, speed) * (0.97 + Math.random() * 0.06),
       color,
-      size: size * (0.85 + Math.random() * 0.35),
+      size: Math.min(2.6, Math.max(1.8, size * 0.78)),
       targetKey: toKey,
-      trail: [],
     });
   }
 }
 
 function spawnRipple(nodeKey, color) {
   const layout = getLayout(canvasW, canvasH);
+  if (nodeKey.startsWith("tool:")) {
+    const slot = layout.toolMap[nodeKey.slice(5)];
+    if (!slot) return;
+    ripples.push({
+      type: "pill",
+      x: slot.x,
+      y: slot.y,
+      w: slot.w,
+      h: slot.h,
+      expand: 0,
+      maxExpand: 20,
+      color,
+      alpha: 0.68,
+    });
+    return;
+  }
   const node = layout[nodeKey];
   if (!node) return;
   ripples.push({
+    type: "circle",
     x: node.x,
     y: node.y,
     r: node.r,
-    maxR: node.r + 36,
+    maxR: node.r + 30,
     color,
-    alpha: 0.75,
+    alpha: 0.7,
   });
 }
 
@@ -541,62 +492,47 @@ const resizeObserver = new ResizeObserver(resizeCanvas);
 resizeObserver.observe(dom.canvasStage);
 resizeCanvas();
 
-function drawConduit(ctx, c, activeGlow = 0, color = COLORS.border) {
-  const approxLen = Math.hypot(c.cx - c.x0, c.cy - c.y0) + Math.hypot(c.x1 - c.cx, c.y1 - c.cy);
-  const steps = Math.max(18, Math.floor(approxLen / 5.5));
-  const lanes = [-3.5, 0, 3.5];
-  const isActive = activeGlow > 0.05;
-  const flowPhase = performance.now() * 0.012;
-
+function drawConduit(ctx, c, activeGlow = 0, color = COLORS.border, isSecondary = false) {
+  if (!c) return;
   ctx.save();
+  ctx.lineCap = "round";
 
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const pos = evalBezier(c, t);
-    const { nx, ny } = evalBezierTangent(c, t);
+  const baseAlpha = isSecondary
+    ? COLORS.isLight ? 0.26 : 0.18
+    : COLORS.isLight ? 0.45 : 0.45;
+  const baseWidth = isSecondary ? 1.0 : 1.2;
 
-    let wave = 0;
-    if (isActive) {
-      const w = Math.sin(t * Math.PI * 6 - flowPhase);
-      wave = Math.max(0, w) * activeGlow;
-    }
-
-    const baseCol = isActive ? color : COLORS.dashIdle;
-    const baseAlpha = isActive ? 0.24 + 0.52 * wave : 0.24;
-
-    for (let li = 0; li < lanes.length; li++) {
-      const off = lanes[li];
-      const dx = pos.x + nx * off;
-      const dy = pos.y + ny * off;
-      const isHotDot = isActive && wave > 0.58 && (li === 1 || (i + li) % 2 === 0);
-      const sz = isHotDot ? 2.1 : 1.5;
-
-      ctx.fillStyle = isHotDot ? hexAlpha(COLORS.sparkCore, Math.min(0.95, 0.45 + 0.55 * wave)) : hexAlpha(baseCol, baseAlpha);
-      ctx.fillRect(dx - sz * 0.5, dy - sz * 0.5, sz, sz);
-    }
-  }
-
-  // Crisp directional chevron arrow at t = 0.52
-  const mid = evalBezier(c, 0.52);
-  const { tx, ty, nx, ny } = evalBezierTangent(c, 0.52);
-  const arrowSize = isActive ? 4.4 : 3.6;
   ctx.beginPath();
-  ctx.moveTo(mid.x + tx * arrowSize, mid.y + ty * arrowSize);
-  ctx.lineTo(mid.x - tx * arrowSize * 0.7 + nx * arrowSize * 0.75, mid.y - ty * arrowSize * 0.7 + ny * arrowSize * 0.75);
-  ctx.lineTo(mid.x - tx * arrowSize * 0.7 - nx * arrowSize * 0.75, mid.y - ty * arrowSize * 0.7 - ny * arrowSize * 0.75);
-  ctx.closePath();
-  ctx.fillStyle = hexAlpha(isActive ? color : COLORS.dashIdle, isActive ? 0.55 + 0.45 * activeGlow : 0.48);
-  ctx.fill();
+  ctx.moveTo(c.x0, c.y0);
+  ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
+  ctx.strokeStyle = hexAlpha(COLORS.borderIdle, baseAlpha);
+  ctx.lineWidth = baseWidth;
+  ctx.stroke();
+
+  if (activeGlow > 0.04) {
+    ctx.beginPath();
+    ctx.moveTo(c.x0, c.y0);
+    ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
+    ctx.strokeStyle = hexAlpha(color, 0.14 * activeGlow);
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(c.x0, c.y0);
+    ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
+    ctx.strokeStyle = hexAlpha(color, 0.45 + 0.50 * activeGlow);
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
 
   ctx.restore();
 }
 
-function drawNode(ctx, node, accent, isHot, extraRingPhase = 0) {
+function drawUserAnchor(ctx, node, accent, isHot) {
   ctx.save();
-  // Ambient aura when hot
   if (isHot) {
-    const grad = ctx.createRadialGradient(node.x, node.y, node.r * 0.5, node.x, node.y, node.r * 1.9);
-    grad.addColorStop(0, hexAlpha(accent, 0.25));
+    const grad = ctx.createRadialGradient(node.x, node.y, node.r * 0.4, node.x, node.y, node.r * 1.9);
+    grad.addColorStop(0, hexAlpha(accent, 0.24));
     grad.addColorStop(1, hexAlpha(accent, 0));
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -604,61 +540,199 @@ function drawNode(ctx, node, accent, isHot, extraRingPhase = 0) {
     ctx.fill();
   }
 
-  // Concentric pulse ring + active counter-rotating spin rings
-  if (extraRingPhase > 0) {
-    const pulse = (Math.sin(extraRingPhase * 4) + 1) * 0.5;
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, node.r + 7 + pulse * 8, 0, Math.PI * 2);
-    ctx.strokeStyle = hexAlpha(accent, 0.42 - pulse * 0.25);
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    if (isHot) {
-      for (let s = 0; s < 2; s++) {
-        const a0 = extraRingPhase * 1.9 + s * Math.PI;
-        ctx.beginPath();
-        ctx.arc(node.x, node.y, node.r + 5, a0, a0 + 1.05);
-        ctx.strokeStyle = hexAlpha(accent, 0.78);
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      for (let s = 0; s < 2; s++) {
-        const a1 = -extraRingPhase * 1.35 + s * Math.PI + 0.5;
-        ctx.beginPath();
-        ctx.arc(node.x, node.y, node.r - 4, a1, a1 + 0.9);
-        ctx.strokeStyle = hexAlpha(accent, 0.45);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
-    }
-  }
-
-  // Node circle
+  // Minimal precision circular anchor
   ctx.beginPath();
   ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
   ctx.fillStyle = COLORS.nodeBg;
   ctx.fill();
-  ctx.lineWidth = isHot ? 2.2 : 1.4;
+  ctx.lineWidth = isHot ? 1.8 : 1.3;
   ctx.strokeStyle = isHot ? accent : COLORS.borderIdle;
   ctx.stroke();
 
-  // Inner ring
+  // Inner concentric ring + glowing core dot
   ctx.beginPath();
-  ctx.arc(node.x, node.y, node.r - 6, 0, Math.PI * 2);
-  ctx.strokeStyle = hexAlpha(accent, isHot ? 0.4 : 0.14);
+  ctx.arc(node.x, node.y, node.r * 0.62, 0, Math.PI * 2);
+  ctx.strokeStyle = hexAlpha(accent, isHot ? 0.52 : 0.22);
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Node title & subtitle
-  ctx.fillStyle = COLORS.nodeText;
-  ctx.font = "600 11px 'JetBrains Mono', monospace";
+  ctx.beginPath();
+  ctx.arc(node.x, node.y, isHot ? 4.2 : 3.0, 0, Math.PI * 2);
+  ctx.fillStyle = isHot ? COLORS.sparkCore : hexAlpha(accent, 0.65);
+  ctx.fill();
+
+  // 4 delicate exterior crosshair ticks (6px corner marks)
+  const t0 = node.r + 5;
+  const t1 = t0 + 6;
+  ctx.strokeStyle = hexAlpha(isHot ? accent : COLORS.muted, isHot ? 0.72 : 0.42);
+  ctx.lineWidth = 1.1;
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI * 0.25 + (i * Math.PI) / 2;
+    ctx.beginPath();
+    ctx.moveTo(node.x + Math.cos(a) * t0, node.y + Math.sin(a) * t0);
+    ctx.lineTo(node.x + Math.cos(a) * t1, node.y + Math.sin(a) * t1);
+    ctx.stroke();
+  }
+
+  // Crisp USER / Terminal label underneath
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  ctx.fillStyle = COLORS.nodeText;
+  ctx.font = "600 10.5px 'JetBrains Mono', monospace";
+  ctx.fillText(node.label, node.x, node.y + node.r + 16);
+
+  ctx.fillStyle = isHot ? accent : COLORS.muted;
+  ctx.font = "500 9.5px 'JetBrains Mono', monospace";
+  ctx.fillText(node.sub || "", node.x, node.y + node.r + 29);
+  ctx.restore();
+}
+
+function drawAgyRouter(ctx, node, accent, isHot, phase) {
+  ctx.save();
+
+  // Radial ambient aura when hot
+  if (isHot) {
+    const grad = ctx.createRadialGradient(node.x, node.y, node.r * 0.45, node.x, node.y, node.r * 1.9);
+    grad.addColorStop(0, hexAlpha(accent, 0.24));
+    grad.addColorStop(1, hexAlpha(accent, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.r * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Pulsing outer ring & counter-rotating segmented arcs when active
+  if (isHot && phase > 0) {
+    const pulse = (Math.sin(phase * 4) + 1) * 0.5;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.r + 7 + pulse * 6, 0, Math.PI * 2);
+    ctx.strokeStyle = hexAlpha(accent, 0.36 - pulse * 0.2);
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    for (let s = 0; s < 2; s++) {
+      const a0 = phase * 1.9 + s * Math.PI;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.r + 4.5, a0, a0 + 1.05);
+      ctx.strokeStyle = hexAlpha(accent, 0.78);
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+    for (let s = 0; s < 2; s++) {
+      const a1 = -phase * 1.35 + s * Math.PI + 0.5;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.r - 3.5, a1, a1 + 0.9);
+      ctx.strokeStyle = hexAlpha(accent, 0.44);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+  }
+
+  // Clean circular body
+  ctx.beginPath();
+  ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
+  ctx.fillStyle = COLORS.nodeBg;
+  ctx.fill();
+  ctx.lineWidth = isHot ? 2.0 : 1.35;
+  ctx.strokeStyle = isHot ? accent : COLORS.borderIdle;
+  ctx.stroke();
+
+  // Inner hairline ring
+  ctx.beginPath();
+  ctx.arc(node.x, node.y, node.r - 6, 0, Math.PI * 2);
+  ctx.strokeStyle = hexAlpha(accent, isHot ? 0.40 : 0.14);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Centered AGY CORE / Orchestrator labels
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = COLORS.nodeText;
+  ctx.font = "600 10.5px 'JetBrains Mono', monospace";
   ctx.fillText(node.label, node.x, node.y - 4);
 
   ctx.fillStyle = isHot ? accent : COLORS.muted;
-  ctx.font = "500 10px 'JetBrains Mono', monospace";
-  ctx.fillText(node.sub || "", node.x, node.y + 11);
+  ctx.font = "500 9.5px 'JetBrains Mono', monospace";
+  ctx.fillText(node.sub || "", node.x, node.y + 10);
+  ctx.restore();
+}
+
+function drawToolDock(ctx, layout, now) {
+  const dock = layout.toolDock;
+  if (!dock || dock.length === 0) return;
+
+  ctx.save();
+  const first = dock[0];
+  const last = dock[dock.length - 1];
+  const railLeft = first.x - first.w * 0.56;
+  const railRight = last.x + last.w * 0.56;
+  const dockY = first.y;
+
+  // Hairline horizontal dock rail behind slots
+  ctx.beginPath();
+  ctx.moveTo(railLeft, dockY);
+  ctx.lineTo(railRight, dockY);
+  ctx.strokeStyle = hexAlpha(COLORS.borderIdle, COLORS.isLight ? 0.45 : 0.35);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Tiny monospace header tag
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = "600 8.5px 'JetBrains Mono', monospace";
+  ctx.fillStyle = hexAlpha(COLORS.muted, 0.72);
+  ctx.fillText("TOOL EXECUTION DOCK", railLeft, dockY - first.h * 0.5 - 12);
+
+  for (let i = 0; i < dock.length; i++) {
+    const slot = dock[i];
+    const activeInfo = state.activeTools.get(slot.key);
+    const isLit = Boolean(activeInfo && activeInfo.expiresAt > now);
+    const x0 = slot.x - slot.w * 0.5;
+    const y0 = slot.y - slot.h * 0.5;
+
+    ctx.save();
+    if (isLit) {
+      ctx.shadowColor = COLORS.emerald;
+      ctx.shadowBlur = COLORS.isLight ? 6 : 12;
+    }
+
+    ctx.beginPath();
+    ctx.roundRect(x0, y0, slot.w, slot.h, 5);
+    ctx.fillStyle = isLit ? COLORS.satLitBg : COLORS.satBg;
+    ctx.fill();
+    ctx.lineWidth = isLit ? 1.5 : 1.0;
+    ctx.strokeStyle = isLit ? COLORS.emerald : COLORS.satBorder;
+    ctx.stroke();
+    ctx.restore();
+
+    // Top-center port pin dot
+    ctx.beginPath();
+    ctx.arc(slot.x, y0, 2.0, 0, Math.PI * 2);
+    ctx.fillStyle = isLit ? COLORS.sparkCore : hexAlpha(COLORS.borderIdle, 0.7);
+    ctx.fill();
+
+    // Status LED inside blade left
+    ctx.beginPath();
+    ctx.arc(x0 + 10, slot.y, 2.2, 0, Math.PI * 2);
+    ctx.fillStyle = isLit ? COLORS.emerald : hexAlpha(COLORS.muted, 0.42);
+    ctx.fill();
+
+    // Blade label
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+    ctx.fillStyle = isLit ? COLORS.emeraldText : COLORS.muted;
+    ctx.fillText(slot.label, slot.x + 4, slot.y + 0.5);
+
+    // Active tool name readout beneath active slot
+    if (isLit && activeInfo.name) {
+      const rawName = String(activeInfo.name);
+      const disp = rawName.length > 14 ? rawName.slice(0, 13) + "…" : rawName;
+      ctx.font = "500 8.5px 'JetBrains Mono', monospace";
+      ctx.fillStyle = hexAlpha(COLORS.emeraldText, 0.88);
+      ctx.fillText(disp, slot.x, slot.y + slot.h * 0.5 + 11);
+    }
+  }
   ctx.restore();
 }
 
@@ -670,10 +744,17 @@ function stepLLMKinetics(now, isThinking) {
   const targetActivity = isThinking ? 1.0 : 0.1;
   neuralState.activity += (targetActivity - neuralState.activity) * (isThinking ? 0.16 : 0.045);
 
-  const targetSpin = isThinking ? 0.115 : 0.009;
-  neuralState.spinSpeed += (targetSpin - neuralState.spinSpeed) * (isThinking ? 0.14 : 0.04);
+  const targetSpin = isThinking ? 0.125 : 0.008;
+  neuralState.spinSpeed += (targetSpin - neuralState.spinSpeed) * (isThinking ? 0.14 : 0.035);
   neuralState.spinAngle += neuralState.spinSpeed * dtScale;
   neuralState.counterAngle += neuralState.spinSpeed * 1.15 * dtScale;
+
+  if (neuralState.impactPower > 0.004) {
+    neuralState.impactPower *= Math.pow(0.94, dtScale);
+    neuralState.impactPhase += 0.18 * dtScale;
+  } else {
+    neuralState.impactPower = 0;
+  }
 
   if (!drag3D.dragging) {
     drag3D.rotY += drag3D.velY * dtScale;
@@ -764,427 +845,10 @@ function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", off
   ctx.restore();
 }
 
-function drawLLMBrain3D(ctx, llmNode, now, isThinking) {
-  const phase = now * 0.001;
-  const act = neuralState.activity;
-  const sphereR = llmNode.r * 1.48;
-  const cyanChance = getLiveCacheRatio();
-
-  // Continuous 3D synaptic firing while thinking
-  const fireInterval = isThinking ? 38 + Math.random() * 26 : 850;
-  if (now - brain3D.lastFire >= fireInterval) {
-    brain3D.lastFire = now;
-    if (isThinking) {
-      const burst = Math.random() < 0.45 ? 2 : 1;
-      for (let b = 0; b < burst; b++) {
-        const idx = Math.floor(Math.random() * brain3D.nodes.length);
-        fire3DSynapse(idx, null);
-      }
-    } else if (Math.random() < 0.45) {
-      const idx = Math.floor(Math.random() * brain3D.nodes.length);
-      fire3DSynapse(idx, COLORS.amber);
-    }
-  }
-
-  const rotY = neuralState.spinAngle * 0.9 + drag3D.rotY;
-  const rotX = 0.34 + Math.sin(phase * 0.7) * 0.18 + drag3D.rotX;
-  const cosY = Math.cos(rotY);
-  const sinY = Math.sin(rotY);
-  const cosX = Math.cos(rotX);
-  const sinX = Math.sin(rotX);
-
-  const project3D = (x, y, z) => {
-    const x1 = x * cosY - z * sinY;
-    const z1 = x * sinY + z * cosY;
-    const y2 = y * cosX - z1 * sinX;
-    const z2 = y * sinX + z1 * cosX;
-    const persp = 2.75 / (2.75 - z2);
-    return {
-      sx: llmNode.x + x1 * sphereR * persp,
-      sy: llmNode.y + y2 * sphereR * persp,
-      z: z2,
-      persp,
-    };
-  };
-
-  const proj = brain3D.nodes.map((n, idx) => {
-    n.activation *= 0.92;
-    const p = project3D(n.x, n.y, n.z);
-    return {
-      idx,
-      sx: p.sx,
-      sy: p.sy,
-      z: p.z,
-      persp: p.persp,
-      act: n.activation,
-      isCore: n.isCore,
-      hemisphere: n.hemisphere,
-    };
-  });
-
-  ctx.save();
-
-  // 1. Volumetric sub-surface brain core glow
-  const corePulse = 0.85 + 0.15 * Math.sin(phase * 4.5);
-  const auraGrad = ctx.createRadialGradient(llmNode.x, llmNode.y, sphereR * 0.08, llmNode.x, llmNode.y, sphereR * 1.65);
-  auraGrad.addColorStop(0, hexAlpha(COLORS.amberHot, (0.14 + 0.24 * act) * corePulse));
-  auraGrad.addColorStop(0.32, hexAlpha(COLORS.amber, 0.12 + 0.20 * act));
-  auraGrad.addColorStop(0.62, hexAlpha(COLORS.cyan, 0.05 + 0.12 * act));
-  auraGrad.addColorStop(1, hexAlpha(COLORS.amber, 0));
-  ctx.fillStyle = auraGrad;
-  ctx.beginPath();
-  ctx.arc(llmNode.x, llmNode.y, sphereR * 1.65, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Tilted 3D holographic equator ring (back half z < 0)
-  const eqPts = 40;
-  const eqTilt = 0.28;
-  const drawEquatorHalf = (frontHalf) => {
-    ctx.beginPath();
-    let started = false;
-    for (let i = 0; i <= eqPts; i++) {
-      const a = (i / eqPts) * Math.PI * 2 + neuralState.spinAngle * 0.4;
-      const ex = Math.cos(a) * 1.32;
-      const ez = Math.sin(a) * 1.32;
-      const ey = Math.sin(a) * eqTilt;
-      const p = project3D(ex, ey, ez);
-      const isFront = p.z >= 0;
-      if (isFront !== frontHalf) {
-        started = false;
-        continue;
-      }
-      if (!started) {
-        ctx.moveTo(p.sx, p.sy);
-        started = true;
-      } else {
-        ctx.lineTo(p.sx, p.sy);
-      }
-    }
-    ctx.strokeStyle = hexAlpha(COLORS.cyan, frontHalf ? 0.22 + 0.35 * act : 0.08 + 0.14 * act);
-    ctx.lineWidth = frontHalf ? 1.2 : 0.8;
-    ctx.stroke();
-  };
-  drawEquatorHalf(false);
-
-  // 2. Edges sorted by average Z back-to-front
-  const sortedEdges = brain3D.edges
-    .map((e, i) => ({ e, i, z: (proj[e.a].z + proj[e.b].z) * 0.5 }))
-    .sort((u, v) => u.z - v.z);
-
-  for (const item of sortedEdges) {
-    const pA = proj[item.e.a];
-    const pB = proj[item.e.b];
-    const depthAlpha = Math.max(0.14, (item.z + 1.2) * 0.48);
-    const heat = Math.max(pA.act, pB.act);
-    const bridge = pA.hemisphere !== pB.hemisphere;
-    const baseCol = bridge ? COLORS.cyan : item.z > 0 ? COLORS.amber : COLORS.cyan;
-    const alpha = (0.14 + 0.22 * act + 0.58 * heat) * depthAlpha;
-    ctx.beginPath();
-    ctx.moveTo(pA.sx, pA.sy);
-    ctx.lineTo(pB.sx, pB.sy);
-    ctx.strokeStyle = heat > 0.45 ? hexAlpha(COLORS.amberHot, Math.min(0.95, alpha)) : hexAlpha(baseCol, alpha);
-    ctx.lineWidth = heat > 0.45 ? 1.65 : bridge ? 1.05 : 0.85;
-    ctx.stroke();
-  }
-
-  // 3. 3D traveling synaptic pulses with fading 5-point trails
-  for (let i = brain3D.pulses.length - 1; i >= 0; i--) {
-    const pl = brain3D.pulses[i];
-    pl.t += pl.speed * (1.1 + 0.7 * act);
-    if (pl.t >= 1) {
-      const edge = brain3D.edges[pl.eIdx];
-      const dest = pl.dir === 1 ? edge.b : edge.a;
-      brain3D.nodes[dest].activation = 1.0;
-
-      const dp = proj[dest];
-      brain3D.sparks.push({
-        x: dp.sx,
-        y: dp.sy,
-        r: 2 * dp.persp,
-        maxR: (10 + Math.random() * 5) * dp.persp,
-        alpha: 0.85,
-        color: pl.color,
-      });
-
-      if (pl.depth < 3 && act > 0.3 && Math.random() < 0.72) {
-        fire3DSynapse(dest, pl.color);
-        if (brain3D.pulses.length > 0) {
-          brain3D.pulses[brain3D.pulses.length - 1].depth = pl.depth + 1;
-        }
-      }
-      brain3D.pulses.splice(i, 1);
-      continue;
-    }
-
-    const edge = brain3D.edges[pl.eIdx];
-    const nA = brain3D.nodes[edge.a];
-    const nB = brain3D.nodes[edge.b];
-    const t = pl.dir === 1 ? pl.t : 1 - pl.t;
-    const lx = nA.x + (nB.x - nA.x) * t;
-    const ly = nA.y + (nB.y - nA.y) * t;
-    const lz = nA.z + (nB.z - nA.z) * t;
-    const pos = project3D(lx, ly, lz);
-
-    pl.trail.push(pos);
-    if (pl.trail.length > 5) pl.trail.shift();
-
-    for (let j = 0; j < pl.trail.length; j++) {
-      const tr = pl.trail[j];
-      const frac = (j + 1) / pl.trail.length;
-      ctx.beginPath();
-      ctx.arc(tr.sx, tr.sy, 2.1 * tr.persp * frac, 0, Math.PI * 2);
-      ctx.fillStyle = hexAlpha(pl.color, frac * 0.52);
-      ctx.fill();
-    }
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(pos.sx, pos.sy, 2.4 * pos.persp, 0, Math.PI * 2);
-    ctx.fillStyle = COLORS.sparkCore;
-    ctx.shadowColor = pl.color;
-    ctx.shadowBlur = 10;
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 3D synaptic arrival sparks
-  for (let i = brain3D.sparks.length - 1; i >= 0; i--) {
-    const sp = brain3D.sparks[i];
-    sp.r += 0.85;
-    sp.alpha *= 0.86;
-    if (sp.alpha < 0.04 || sp.r >= sp.maxR) {
-      brain3D.sparks.splice(i, 1);
-      continue;
-    }
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
-    ctx.strokeStyle = hexAlpha(sp.color, sp.alpha);
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
-  }
-
-  // 4. Neurons sorted back-to-front (colored dynamically by cache-hit ratio)
-  const sortedNodes = [...proj].sort((a, b) => a.z - b.z);
-  const cyanModulo = Math.max(2, Math.round(1 / cyanChance));
-  for (const p of sortedNodes) {
-    const front = Math.max(0.15, (p.z + 1.2) * 0.45);
-    const col = p.isCore || p.idx % cyanModulo === 0 ? COLORS.cyan : COLORS.amber;
-    const rad = (1.35 + front * 1.45 + p.act * 2.2) * p.persp * 0.88;
-
-    if (p.act > 0.4) {
-      ctx.beginPath();
-      ctx.arc(p.sx, p.sy, rad + 3.5 * p.act, 0, Math.PI * 2);
-      ctx.strokeStyle = hexAlpha(col, p.act * 0.48 * front);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-
-    ctx.beginPath();
-    ctx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
-    ctx.fillStyle = p.act > 0.55 ? COLORS.sparkCore : hexAlpha(col, Math.min(1, (0.28 + 0.72 * front) * (0.45 + 0.55 * act)));
-    ctx.fill();
-  }
-
-  // Tilted 3D holographic equator ring (front half z >= 0)
-  drawEquatorHalf(true);
-
-  drawLLMLabel(ctx, llmNode, phase, isThinking, "above", sphereR + 20);
-  ctx.restore();
-}
-
-function drawLLMSingularity(ctx, llmNode, now, isThinking, dtScale) {
-  const phase = now * 0.001;
-  const act = neuralState.activity;
-  const coreR = llmNode.r * 0.78;
-  const tilt = -0.31; // -18 deg
-  const yScale = 0.36;
-  const cosT = Math.cos(tilt);
-  const sinT = Math.sin(tilt);
-
-  const diskPoint = (radius, angle) => {
-    const lx = Math.cos(angle) * radius * llmNode.r;
-    const ly = Math.sin(angle) * radius * llmNode.r * yScale;
-    return {
-      x: llmNode.x + lx * cosT - ly * sinT,
-      y: llmNode.y + lx * sinT + ly * cosT,
-      depth: Math.sin(angle), // < 0 is back half, >= 0 is front half
-    };
-  };
-
-  // Advance accretion particles
-  const speedMult = (0.35 + 2.2 * act) * dtScale;
-  for (const p of singularityDisk) {
-    p.angle += p.speed * speedMult;
-    if (isThinking) {
-      p.radius -= 0.004 * dtScale;
-      if (p.radius < 0.88) {
-        p.radius = 2.1 + Math.random() * 0.25;
-      }
-    }
-  }
-
-  ctx.save();
-
-  // Outer gravitational lensing glow
-  const lensGrad = ctx.createRadialGradient(llmNode.x, llmNode.y, coreR * 0.8, llmNode.x, llmNode.y, llmNode.r * 2.1);
-  lensGrad.addColorStop(0, hexAlpha(COLORS.amber, 0.2 + 0.28 * act));
-  lensGrad.addColorStop(0.45, hexAlpha(COLORS.cyan, 0.05 + 0.1 * act));
-  lensGrad.addColorStop(1, hexAlpha(COLORS.amber, 0));
-  ctx.fillStyle = lensGrad;
-  ctx.beginPath();
-  ctx.arc(llmNode.x, llmNode.y, llmNode.r * 2.1, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Twin polar relativistic jets perpendicular to the tilted disk
-  if (act > 0.18) {
-    const jetLen = llmNode.r * (1.2 + 0.9 * act + 0.12 * Math.sin(phase * 8));
-    const jx = -sinT;
-    const jy = cosT;
-    for (const dir of [-1, 1]) {
-      const grad = ctx.createLinearGradient(llmNode.x, llmNode.y, llmNode.x + jx * jetLen * dir, llmNode.y + jy * jetLen * dir);
-      grad.addColorStop(0, hexAlpha(COLORS.cyan, 0.48 * act));
-      grad.addColorStop(0.5, hexAlpha(COLORS.amber, 0.22 * act));
-      grad.addColorStop(1, hexAlpha(COLORS.cyan, 0));
-      ctx.beginPath();
-      ctx.moveTo(llmNode.x - cosT * 5, llmNode.y - sinT * 5);
-      ctx.lineTo(llmNode.x + jx * jetLen * dir, llmNode.y + jy * jetLen * dir);
-      ctx.lineTo(llmNode.x + cosT * 5, llmNode.y + sinT * 5);
-      ctx.closePath();
-      ctx.fillStyle = grad;
-      ctx.fill();
-    }
-  }
-
-  // Back half of accretion disk (depth < 0)
-  for (const p of singularityDisk) {
-    const pt = diskPoint(p.radius, p.angle);
-    if (pt.depth >= 0) continue;
-    const col = p.isCyan ? COLORS.cyan : COLORS.amber;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, p.size * 0.85, 0, Math.PI * 2);
-    ctx.fillStyle = hexAlpha(col, 0.3 + 0.5 * act);
-    ctx.fill();
-  }
-
-  // Event horizon pitch-black core + photon sphere rim
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(llmNode.x, llmNode.y, coreR, 0, Math.PI * 2);
-  ctx.fillStyle = COLORS.horizonBg;
-  ctx.fill();
-  ctx.lineWidth = isThinking ? 2.4 : 1.5;
-  ctx.strokeStyle = isThinking ? COLORS.amberHot : COLORS.amber;
-  ctx.shadowColor = COLORS.amber;
-  ctx.shadowBlur = isThinking ? 16 : 6;
-  ctx.stroke();
-  ctx.restore();
-
-  // Inner cyan cache photon ring
-  ctx.beginPath();
-  ctx.arc(llmNode.x, llmNode.y, coreR + 4, neuralState.spinAngle, neuralState.spinAngle + Math.PI * 1.1);
-  ctx.strokeStyle = hexAlpha(COLORS.cyan, 0.25 + 0.65 * act);
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-
-  // Front half of accretion disk (depth >= 0) passing in front of black hole
-  for (const p of singularityDisk) {
-    const pt = diskPoint(p.radius, p.angle);
-    if (pt.depth < 0) continue;
-    const col = p.isCyan ? COLORS.cyan : COLORS.amberHot;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, p.size * (1 + 0.25 * act), 0, Math.PI * 2);
-    ctx.fillStyle = hexAlpha(col, 0.55 + 0.45 * act);
-    ctx.fill();
-  }
-
-  drawLLMLabel(ctx, llmNode, phase, isThinking, "above", llmNode.r * 1.35 + 22);
-  ctx.restore();
-}
-
-function drawLLMReactor(ctx, llmNode, now, isThinking) {
-  const phase = now * 0.001;
-  const act = neuralState.activity;
-  const r = llmNode.r;
-
-  ctx.save();
-
-  // Outer energy aura
-  const auraGrad = ctx.createRadialGradient(llmNode.x, llmNode.y, r * 0.3, llmNode.x, llmNode.y, r * 1.85);
-  auraGrad.addColorStop(0, hexAlpha(COLORS.amber, 0.16 + 0.26 * act));
-  auraGrad.addColorStop(0.6, hexAlpha(COLORS.cyan, 0.05 + 0.12 * act));
-  auraGrad.addColorStop(1, hexAlpha(COLORS.amber, 0));
-  ctx.fillStyle = auraGrad;
-  ctx.beginPath();
-  ctx.arc(llmNode.x, llmNode.y, r * 1.85, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Outer notched mechanical aperture ring (r + 15)
-  const gearR = r + 15;
-  const gearRot = neuralState.spinAngle * 0.85;
-  for (let i = 0; i < 18; i++) {
-    const a = gearRot + (i * Math.PI * 2) / 18;
-    const span = 0.16;
-    ctx.beginPath();
-    ctx.arc(llmNode.x, llmNode.y, gearR, a - span * 0.5, a + span * 0.5);
-    ctx.strokeStyle = i % 3 === 0 ? hexAlpha(COLORS.cyan, 0.3 + 0.65 * act) : hexAlpha(COLORS.amber, 0.2 + 0.55 * act);
-    ctx.lineWidth = i % 3 === 0 ? 3.2 : 1.8;
-    ctx.stroke();
-  }
-
-  // 6 pulsing capacitor blocks
-  for (let c = 0; c < 6; c++) {
-    const a = -neuralState.counterAngle * 0.75 + (c * Math.PI) / 3;
-    const pulse = (Math.sin(phase * 6 - c) + 1) * 0.5;
-    ctx.beginPath();
-    ctx.arc(llmNode.x, llmNode.y, r + 6, a - 0.2, a + 0.2);
-    ctx.strokeStyle = hexAlpha(c % 2 === 0 ? COLORS.amber : COLORS.cyan, 0.25 + 0.7 * act * (0.5 + 0.5 * pulse));
-    ctx.lineWidth = 3.2;
-    ctx.stroke();
-  }
-
-  // Reactor core shell
-  ctx.beginPath();
-  ctx.arc(llmNode.x, llmNode.y, r, 0, Math.PI * 2);
-  ctx.fillStyle = coreFill(0.90);
-  ctx.fill();
-  ctx.lineWidth = isThinking ? 2.2 : 1.4;
-  ctx.strokeStyle = isThinking ? COLORS.amber : COLORS.borderIdle;
-  ctx.stroke();
-
-  // 19 hexagonal honeycomb cells charging in radial ripples
-  const hexSize = r * 0.175;
-  const waveRing = (neuralState.spinAngle * 1.4) % 3.2;
-  for (const cell of reactorCells) {
-    const cx = llmNode.x + cell.x * hexSize * 1.08;
-    const cy = llmNode.y + cell.y * hexSize * 1.08;
-    const dist = Math.abs(cell.ring - waveRing);
-    const charge = Math.max(0, 1 - dist * 0.9) * act;
-    const col = cell.ring === 0 ? COLORS.amberHot : cell.ring === 1 ? COLORS.amber : COLORS.cyan;
-
-    ctx.beginPath();
-    for (let k = 0; k < 6; k++) {
-      const ang = (k * Math.PI) / 3 + Math.PI / 6;
-      const vx = cx + Math.cos(ang) * (hexSize * 0.86);
-      const vy = cy + Math.sin(ang) * (hexSize * 0.86);
-      if (k === 0) ctx.moveTo(vx, vy);
-      else ctx.lineTo(vx, vy);
-    }
-    ctx.closePath();
-    ctx.fillStyle = hexAlpha(col, 0.08 + 0.45 * charge);
-    ctx.fill();
-    ctx.strokeStyle = hexAlpha(col, 0.22 + 0.7 * charge);
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-
-  drawLLMLabel(ctx, llmNode, phase, isThinking, "above", r + 34);
-  ctx.restore();
-}
-
 function drawLLMPointCloud(ctx, llmNode, now, isThinking) {
   const phase = now * 0.001;
   const act = neuralState.activity;
-  const sphereR = llmNode.r * 1.48;
+  const sphereR = llmNode.r * 1.42;
   const cyanChance = getLiveCacheRatio();
 
   const rotY = neuralState.spinAngle * 0.85 + drag3D.rotY;
@@ -1271,64 +935,13 @@ function drawLLMPointCloud(ctx, llmNode, now, isThinking) {
     ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
   }
 
-  drawLLMLabel(ctx, llmNode, phase, isThinking, "above", sphereR * 1.2 + 20);
+  drawLLMLabel(ctx, llmNode, phase, isThinking, "above", sphereR * 1.18 + 18);
   ctx.restore();
 }
 
 function drawLLMEngine(ctx, llmNode, now, isThinking) {
-  const dtScale = stepLLMKinetics(now, isThinking);
-  switch (state.llmStyle) {
-    case "brain3d":
-      drawLLMBrain3D(ctx, llmNode, now, isThinking);
-      break;
-    case "singularity":
-      drawLLMSingularity(ctx, llmNode, now, isThinking, dtScale);
-      break;
-    case "reactor":
-      drawLLMReactor(ctx, llmNode, now, isThinking);
-      break;
-    default:
-      drawLLMPointCloud(ctx, llmNode, now, isThinking);
-      break;
-  }
-}
-
-function drawSatellites(ctx, toolNode, now) {
-  const startAngle = -Math.PI * 0.42;
-  const stepAngle = (Math.PI * 0.84) / (SATELLITES.length - 1);
-  const orbitR = toolNode.r + 28;
-
-  for (let i = 0; i < SATELLITES.length; i++) {
-    const sat = SATELLITES[i];
-    const ang = startAngle + i * stepAngle;
-    const sx = toolNode.x + Math.cos(ang) * orbitR;
-    const sy = toolNode.y + Math.sin(ang) * orbitR;
-    const activeInfo = state.activeTools.get(sat.key);
-    const isLit = activeInfo && activeInfo.expiresAt > now;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(toolNode.x + Math.cos(ang) * toolNode.r, toolNode.y + Math.sin(ang) * toolNode.r);
-    ctx.lineTo(sx, sy);
-    ctx.strokeStyle = isLit ? COLORS.emerald : COLORS.border;
-    ctx.lineWidth = isLit ? 1.8 : 1;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.roundRect(sx - 20, sy - 9, 40, 18, 4);
-    ctx.fillStyle = isLit ? COLORS.satLitBg : COLORS.satBg;
-    ctx.fill();
-    ctx.strokeStyle = isLit ? COLORS.emerald : COLORS.satBorder;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = isLit ? COLORS.emeraldText : COLORS.muted;
-    ctx.font = "600 9px 'JetBrains Mono', monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(sat.label, sx, sy + 0.5);
-    ctx.restore();
-  }
+  stepLLMKinetics(now, isThinking);
+  drawLLMPointCloud(ctx, llmNode, now, isThinking);
 }
 
 function renderFrame(now) {
@@ -1362,86 +975,175 @@ function renderFrame(now) {
 
   const layout = getLayout(canvasW, canvasH);
   const isThinking = state.liveState === "thinking" || state.llmThinkingUntil > now;
-  const isToolRunning = state.liveState === "tool_running";
 
-  if (isThinking && now - neuralState.lastConduitPulse > 360) {
-    neuralState.lastConduitPulse = now;
-    spawnParticleBurst("agy", "llm", COLORS.amber, 2, -26, 0.032, 2.6);
+  // Ambient thinking pulse throttled >= 1150ms & only if no agy->llm pulse is in early flight
+  if (isThinking && now - neuralState.lastConduitPulse >= 1150) {
+    const hasEarlyThinking = particles.some((pt) => pt.dirKey === "agy->llm" && pt.t < 0.6);
+    if (!hasEarlyThinking) {
+      neuralState.lastConduitPulse = now;
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.2);
+    }
   }
 
-  // Conduits
-  drawConduit(ctx, edgeCurve(layout.user, layout.agy, 0), state.liveState !== "idle" ? 0.4 : 0, COLORS.cyan);
-  drawConduit(ctx, edgeCurve(layout.agy, layout.llm, -26), isThinking ? 0.9 : 0, COLORS.amber);
-  drawConduit(ctx, edgeCurve(layout.llm, layout.agy, -26), 0, COLORS.cyan);
-  drawConduit(ctx, edgeCurve(layout.agy, layout.tool, 26), isToolRunning ? 0.9 : 0, COLORS.emerald);
+  // Aggregate active pulse glow & color per canonical edge
+  const edgeGlow = Object.create(null);
+  const edgeColor = Object.create(null);
+  for (let i = 0; i < particles.length; i++) {
+    const pt = particles[i];
+    if (pt.edgeId && pt.t >= 0 && pt.t <= 1) {
+      edgeGlow[pt.edgeId] = Math.min(1, (edgeGlow[pt.edgeId] || 0) + 0.68);
+      edgeColor[pt.edgeId] = pt.color;
+    }
+  }
 
-  // Ripples
+  // Primary Single Conduits (User <-> AGY <-> LLM)
+  drawConduit(
+    ctx,
+    getConduitCurve(layout, "user", "agy"),
+    Math.max(state.liveState !== "idle" ? 0.35 : 0, edgeGlow["user-agy"] || 0),
+    edgeGlow["user-agy"] ? edgeColor["user-agy"] : COLORS.cyan,
+    false
+  );
+  drawConduit(
+    ctx,
+    getConduitCurve(layout, "agy", "llm"),
+    Math.max(isThinking ? 0.72 : 0, edgeGlow["agy-llm"] || 0),
+    edgeGlow["agy-llm"] ? edgeColor["agy-llm"] : COLORS.amber,
+    false
+  );
+
+  // Secondary whisper-thin Single Conduits from AGY directly to each Tool Execution Dock slot
+  for (let i = 0; i < layout.toolDock.length; i++) {
+    const slot = layout.toolDock[i];
+    const edgeId = `agy-tool:${slot.key}`;
+    const activeInfo = state.activeTools.get(slot.key);
+    const isSlotLit = Boolean(activeInfo && activeInfo.expiresAt > now);
+    const glow = Math.max(isSlotLit ? 0.68 : 0, edgeGlow[edgeId] || 0);
+    const col = edgeGlow[edgeId] ? edgeColor[edgeId] : COLORS.emerald;
+    drawConduit(ctx, getConduitCurve(layout, "agy", `tool:${slot.key}`), glow, col, true);
+  }
+
+  // Arrival ripples (circular on anchors, pill-shaped on dock slots)
   for (let i = ripples.length - 1; i >= 0; i--) {
     const rp = ripples[i];
-    rp.r += 1.4;
-    rp.alpha *= 0.94;
-    if (rp.alpha < 0.03 || rp.r >= rp.maxR) {
-      ripples.splice(i, 1);
-      continue;
+    if (rp.type === "pill") {
+      rp.expand += 0.85;
+      rp.alpha *= 0.91;
+      if (rp.alpha < 0.03 || rp.expand >= rp.maxExpand) {
+        ripples.splice(i, 1);
+        continue;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(
+        rp.x - rp.w * 0.5 - rp.expand * 0.5,
+        rp.y - rp.h * 0.5 - rp.expand * 0.35,
+        rp.w + rp.expand,
+        rp.h + rp.expand * 0.7,
+        5 + rp.expand * 0.2
+      );
+      ctx.strokeStyle = hexAlpha(rp.color, rp.alpha);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      rp.r += 1.25;
+      rp.alpha *= 0.92;
+      if (rp.alpha < 0.03 || rp.r >= rp.maxR) {
+        ripples.splice(i, 1);
+        continue;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+      ctx.strokeStyle = hexAlpha(rp.color, rp.alpha);
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
     }
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
-    ctx.strokeStyle = hexAlpha(rp.color, rp.alpha);
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-    ctx.restore();
   }
 
-  // Dot-Matrix Burst Particles (3-lane x 3-row illuminated packet clusters)
+  // P1 Optical Laser Needle Pulses strictly along each single conduit
   for (let i = particles.length - 1; i >= 0; i--) {
     const pt = particles[i];
     pt.t += pt.speed;
     if (pt.t > 1) {
       spawnRipple(pt.targetKey, pt.color);
       if (pt.targetKey === "llm") {
-        triggerNeuralSurge(8);
+        neuralState.impactPower = 1.0;
+        neuralState.impactPhase = 0;
+        triggerNeuralSurge(0.85);
       }
       particles.splice(i, 1);
       continue;
     }
     if (pt.t < 0) continue;
 
-    const pos = evalBezier(pt.curve, pt.t);
-    const { tx, ty, nx, ny } = evalBezierTangent(pt.curve, pt.t);
-    const lanes = [-3.5, 0, 3.5];
+    const tStart = Math.max(0, pt.t - 0.14);
+    const tEnd = Math.min(1, pt.t);
+    const headPos = evalBezier(pt.curve, tEnd);
 
     ctx.save();
-    ctx.shadowColor = pt.color;
-    ctx.shadowBlur = 7;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
 
-    for (let row = 0; row < 3; row++) {
-      const backDist = row * 4.5;
-      const rowAlpha = row === 0 ? 0.98 : row === 1 ? 0.68 : 0.34;
-      const sz = row === 0 ? 2.4 : row === 1 ? 2.0 : 1.6;
-      const rx = pos.x - tx * backDist;
-      const ry = pos.y - ty * backDist;
-
-      for (let li = 0; li < lanes.length; li++) {
-        const off = lanes[li];
-        const dx = rx + nx * off;
-        const dy = ry + ny * off;
-        const isHeadCenter = row === 0 && li === 1;
-        ctx.fillStyle = isHeadCenter ? COLORS.sparkCore : hexAlpha(pt.color, rowAlpha);
-        ctx.fillRect(dx - sz * 0.5, dy - sz * 0.5, sz, sz);
+    if (tEnd - tStart > 0.004) {
+      const segs = 14;
+      const tailPos = evalBezier(pt.curve, tStart);
+      const pts = [];
+      for (let sIdx = 0; sIdx <= segs; sIdx++) {
+        const s = tStart + ((tEnd - tStart) * sIdx) / segs;
+        pts.push(evalBezier(pt.curve, s));
       }
+
+      // Slim glowing sheath
+      const sheathGrad = ctx.createLinearGradient(tailPos.x, tailPos.y, headPos.x, headPos.y);
+      sheathGrad.addColorStop(0, hexAlpha(pt.color, 0));
+      sheathGrad.addColorStop(1, hexAlpha(pt.color, COLORS.isLight ? 0.18 : 0.24));
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.strokeStyle = sheathGrad;
+      ctx.lineWidth = 3.8;
+      ctx.stroke();
+
+      // Razor-sharp optical laser core
+      const coreGrad = ctx.createLinearGradient(tailPos.x, tailPos.y, headPos.x, headPos.y);
+      coreGrad.addColorStop(0, hexAlpha(pt.color, 0));
+      coreGrad.addColorStop(0.7, hexAlpha(pt.color, 0.92));
+      coreGrad.addColorStop(1, COLORS.sparkCore);
+      ctx.save();
+      ctx.shadowColor = pt.color;
+      ctx.shadowBlur = COLORS.isLight ? 3 : 6;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.strokeStyle = coreGrad;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
     }
+
+    // Leading pinpoint photon
+    ctx.beginPath();
+    ctx.arc(headPos.x, headPos.y, 4.8, 0, Math.PI * 2);
+    ctx.fillStyle = hexAlpha(pt.color, 0.28);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(headPos.x, headPos.y, 2.1, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS.sparkCore;
+    ctx.fill();
+
     ctx.restore();
   }
 
-  // Nodes
+  // Distinct Node Silhouettes + Tool Execution Dock
   const phase = now * 0.001;
-  drawNode(ctx, layout.user, COLORS.cyan, state.liveState === "active", 0);
-  drawNode(ctx, layout.agy, COLORS.cyan, state.liveState !== "idle", state.liveState !== "idle" ? phase : 0);
+  drawUserAnchor(ctx, layout.user, COLORS.cyan, state.liveState === "active");
+  drawAgyRouter(ctx, layout.agy, COLORS.cyan, state.liveState !== "idle", state.liveState !== "idle" ? phase : 0);
   drawLLMEngine(ctx, layout.llm, now, isThinking);
-  drawNode(ctx, layout.tool, COLORS.emerald, isToolRunning, isToolRunning ? phase : 0);
-
-  drawSatellites(ctx, layout.tool, now);
+  drawToolDock(ctx, layout, now);
 
   requestAnimationFrame(renderFrame);
 }
@@ -1455,32 +1157,32 @@ function triggerStepAnimation(step) {
   if (step.kind === "user_input") {
     state.llmThinkingUntil = now + 1800;
     state.lastActivityText = "Prompt sent to AGY orchestrator";
-    spawnParticleBurst("user", "agy", COLORS.cyan, 6, 0, 0.025, 3.2);
+    spawnParticleBurst("user", "agy", COLORS.cyan, 1, 0, 0.028, 2.4);
     setTimeout(() => {
-      spawnParticleBurst("agy", "llm", COLORS.amber, 7, -26, 0.022, 3.2);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
     }, 220);
   } else if (step.kind === "llm_turn") {
     state.llmThinkingUntil = now + 1500;
-    triggerNeuralSurge(10);
-    const outCount = Math.max(4, Math.min(14, Math.round((step.outputTokens || 100) / 140)));
+    triggerNeuralSurge(0.95);
+    const outCount = Math.max(1, Math.round((step.outputTokens || 100) / 140));
     const hasCache = (step.cacheReadTokens || 0) > 0;
     state.lastActivityText = hasCache
       ? `LLM response (${formatCompact(step.cacheReadTokens)} cached, ${formatCompact(step.outputTokens)} out)`
       : `LLM response (${formatCompact(step.outputTokens)} out)`;
-    spawnParticleBurst("llm", "agy", hasCache ? COLORS.cyan : COLORS.amber, outCount, 26, 0.024, 3.3);
+    spawnParticleBurst("llm", "agy", hasCache ? COLORS.cyan : COLORS.amber, outCount, 0, 0.028, 2.5);
 
     if (step.toolCalls && step.toolCalls.length > 0) {
       step.toolCalls.forEach((tc, idx) => {
         const cat = classifyTool(tc.name);
         state.activeTools.set(cat, { name: tc.name, expiresAt: now + 2600 });
         setTimeout(() => {
-          spawnParticleBurst("agy", "tool", COLORS.emerald, 5, 26 + (idx % 3) * 10, 0.026, 3.1);
-        }, 160 + idx * 80);
+          spawnParticleBurst("agy", `tool:${cat}`, COLORS.emerald, 1, 0, 0.028, 2.4);
+        }, 160 + idx * 120);
       });
       state.lastActivityText = `Dispatching ${step.toolCalls.map((t) => t.name).slice(0, 3).join(", ")}`;
     } else {
       setTimeout(() => {
-        spawnParticleBurst("agy", "user", COLORS.cyan, 6, 0, 0.025, 3.2);
+        spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4);
       }, 250);
     }
   } else if (step.kind === "tool_result") {
@@ -1488,10 +1190,10 @@ function triggerStepAnimation(step) {
     const cat = classifyTool(step.matchedTool);
     state.activeTools.set(cat, { name: step.matchedTool || "tool", expiresAt: now + 1800 });
     state.lastActivityText = `Tool ${step.matchedTool || "result"} returned → feeding back to LLM`;
-    spawnParticleBurst("tool", "agy", COLORS.emerald, 5, -26, 0.025, 3.1);
+    spawnParticleBurst(`tool:${cat}`, "agy", COLORS.emerald, 1, 0, 0.028, 2.4);
     setTimeout(() => {
-      spawnParticleBurst("agy", "llm", COLORS.amber, 5, -26, 0.022, 2.9);
-    }, 210);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
+    }, 220);
   }
   updateHudCaption();
 }
@@ -1501,26 +1203,26 @@ function triggerHookAnimation(hook) {
   switch (hook.event) {
     case "PreInvocation":
       state.llmThinkingUntil = now + 4500;
-      triggerNeuralSurge(12);
+      triggerNeuralSurge(0.95);
       state.lastActivityText = `Hook: invoking ${shortModel(hook.modelName || state.modelName)}…`;
-      spawnParticleBurst("agy", "llm", COLORS.amber, 6, -26, 0.021, 3.1);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
       break;
     case "PostToolUse": {
       const cat = classifyTool(hook.toolName);
       state.activeTools.set(cat, { name: hook.toolName || "tool", expiresAt: now + 2400 });
       state.lastActivityText = `Hook: ${hook.toolName || "tool"} completed`;
-      spawnParticleBurst("tool", "agy", hook.error ? COLORS.coral : COLORS.emerald, 5, -26, 0.025, 3.1);
+      spawnParticleBurst(`tool:${cat}`, "agy", hook.error ? COLORS.coral : COLORS.emerald, 1, 0, 0.028, 2.4);
       break;
     }
     case "PostInvocation":
       state.llmThinkingUntil = now + 3500;
       state.lastActivityText = "Hook: feeding tool outputs back to LLM";
-      spawnParticleBurst("agy", "llm", COLORS.amber, 5, -26, 0.022, 3.0);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
       break;
     case "Stop":
       state.llmThinkingUntil = 0;
       state.lastActivityText = `Turn finished (${hook.terminationReason || "IDLE"})`;
-      spawnParticleBurst("agy", "user", COLORS.cyan, 6, 0, 0.025, 3.2);
+      spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4);
       break;
   }
   updateHudCaption();
@@ -2206,36 +1908,6 @@ if (dom.themeBtn) {
   });
 }
 
-function applyLlmStyleButtons() {
-  document.querySelectorAll(".style-chip").forEach((btn) => {
-    const active = btn.dataset.style === state.llmStyle;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-checked", String(active));
-  });
-}
-
-document.querySelectorAll(".style-chip").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const style = btn.dataset.style;
-    if (!VALID_LLM_STYLES.has(style)) return;
-    state.llmStyle = style;
-    try {
-      localStorage.setItem("agy-pulse.llm-style", style);
-    } catch {
-      // ignore storage errors
-    }
-    applyLlmStyleButtons();
-    const now = performance.now();
-    state.llmThinkingUntil = now + 3200;
-    state.lastActivityText = `LLM mode: ${btn.textContent} (previewing thinking)`;
-    triggerNeuralSurge(12);
-    spawnParticleBurst("agy", "llm", COLORS.amber, 6, -26, 0.025, 3.1);
-    updateHudCaption();
-  });
-});
-
-applyLlmStyleButtons();
-
 dom.canvas.addEventListener("pointerdown", (e) => {
   const rect = dom.canvas.getBoundingClientRect();
   const x = e.clientX - rect.left;
@@ -2248,9 +1920,7 @@ dom.canvas.addEventListener("pointerdown", (e) => {
     drag3D.lastY = y;
     drag3D.dragDist = 0;
     dom.canvas.setPointerCapture(e.pointerId);
-    if (DRAGGABLE_3D_STYLES.has(state.llmStyle)) {
-      dom.canvas.style.cursor = "grabbing";
-    }
+    dom.canvas.style.cursor = "grabbing";
   }
 });
 
@@ -2265,19 +1935,17 @@ dom.canvas.addEventListener("pointermove", (e) => {
     drag3D.dragDist += Math.hypot(dx, dy);
     drag3D.lastX = x;
     drag3D.lastY = y;
-    if (DRAGGABLE_3D_STYLES.has(state.llmStyle)) {
-      drag3D.rotY += dx * 0.012;
-      drag3D.rotX += dy * 0.012;
-      drag3D.velY = dx * 0.008;
-      drag3D.velX = dy * 0.008;
-    }
+    drag3D.rotY += dx * 0.012;
+    drag3D.rotX += dy * 0.012;
+    drag3D.velY = dx * 0.008;
+    drag3D.velX = dy * 0.008;
     return;
   }
 
   const layout = getLayout(canvasW, canvasH);
   const llm = layout.llm;
   if (Math.hypot(x - llm.x, y - llm.y) <= llm.r * 1.7) {
-    dom.canvas.style.cursor = DRAGGABLE_3D_STYLES.has(state.llmStyle) ? "grab" : "pointer";
+    dom.canvas.style.cursor = "grab";
   } else {
     dom.canvas.style.cursor = "default";
   }
@@ -2290,14 +1958,14 @@ const finishCanvasPointer = (e) => {
   if (dom.canvas.hasPointerCapture(e.pointerId)) {
     dom.canvas.releasePointerCapture(e.pointerId);
   }
-  dom.canvas.style.cursor = DRAGGABLE_3D_STYLES.has(state.llmStyle) ? "grab" : "pointer";
+  dom.canvas.style.cursor = "grab";
 
   if (wasClick) {
     const now = performance.now();
     state.llmThinkingUntil = now + 4500;
     state.lastActivityText = `Previewing ${shortModel(state.modelName)} thinking…`;
-    triggerNeuralSurge(14);
-    spawnParticleBurst("agy", "llm", COLORS.amber, 6, -26, 0.023, 3.1);
+    triggerNeuralSurge(1.0);
+    spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
     updateHudCaption();
   }
 };
