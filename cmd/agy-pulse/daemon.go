@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/zhouyg1992/agy-pulse/internal/auth"
 )
 
 type pidMetadata struct {
@@ -25,14 +28,7 @@ type pidMetadata struct {
 }
 
 func stateDir() string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdg != "" {
-		return filepath.Join(xdg, "agy-pulse")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return filepath.Join(os.TempDir(), "agy-pulse")
-	}
-	return filepath.Join(home, ".local", "state", "agy-pulse")
+	return auth.StateDir()
 }
 
 func pidFilePath() string {
@@ -173,9 +169,21 @@ func runStart(args []string) int {
 	codexDirs := fsFlags.String("codex-dir", "", "Comma-separated Codex session directories to watch")
 	source := fsFlags.String("source", "all", "Session sources to watch: all, agy, or codex")
 	devWeb := fsFlags.String("dev-web", "", "Serve web assets from local directory")
+	tokenFlag := fsFlags.String("token", "", "Access token (auto-generated in auth.token if omitted)")
+	noAuth := fsFlags.Bool("no-auth", false, "Disable token authentication (not recommended)")
 	openFlag := fsFlags.Bool("open", false, "Open dashboard in default browser after starting")
 	if err := fsFlags.Parse(args); err != nil {
 		return 2
+	}
+
+	var authToken string
+	if !*noAuth {
+		var err error
+		authToken, err = auth.LoadOrCreateToken(*tokenFlag, auth.DefaultTokenFilePath())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "resolve auth token: %v\n", err)
+			return 1
+		}
 	}
 
 	pidPath := pidFilePath()
@@ -186,8 +194,11 @@ func runStart(args []string) int {
 				dashURL = normalizeDashboardURL(meta.Addr)
 			}
 			fmt.Printf("AGY Pulse is already running (pid %d) at %s\n", meta.PID, dashURL)
+			if authToken != "" {
+				fmt.Println("Run 'agy-pulse token' to view access URL.")
+			}
 			if *openFlag {
-				openBrowser(dashURL)
+				openBrowser(buildLoginURL(dashURL, authToken))
 			}
 			return 0
 		}
@@ -221,6 +232,11 @@ func runStart(args []string) int {
 	}
 	if strings.TrimSpace(*devWeb) != "" {
 		childArgs = append(childArgs, "--dev-web", *devWeb)
+	}
+	if *noAuth {
+		childArgs = append(childArgs, "--no-auth")
+	} else if strings.TrimSpace(*tokenFlag) != "" {
+		childArgs = append(childArgs, "--token", strings.TrimSpace(*tokenFlag))
 	}
 
 	cmd := exec.Command(exe, childArgs...)
@@ -264,9 +280,66 @@ func runStart(args []string) int {
 	_ = cmd.Process.Release()
 	fmt.Printf("AGY Pulse started in background (pid %d)\n", meta.PID)
 	fmt.Printf("Dashboard: %s\n", dashURL)
+	if authToken != "" {
+		fmt.Println("Auth:      enabled (run 'agy-pulse token' to view access URL)")
+	} else {
+		fmt.Println("Auth:      disabled (--no-auth)")
+	}
 	fmt.Printf("Logs:      %s\n", logPath)
 	if *openFlag {
-		openBrowser(dashURL)
+		openBrowser(buildLoginURL(dashURL, authToken))
+	}
+	return 0
+}
+
+func buildLoginURL(baseURL, token string) string {
+	trimmed := strings.TrimRight(baseURL, "/")
+	if strings.TrimSpace(token) == "" {
+		return trimmed
+	}
+	return trimmed + "/?token=" + url.QueryEscape(token)
+}
+
+func runToken(args []string) int {
+	fsFlags := flag.NewFlagSet("token", flag.ContinueOnError)
+	rotate := fsFlags.Bool("rotate", false, "Generate and save a new random token")
+	addr := fsFlags.String("addr", "", "Dashboard address used in printed access URL")
+	if err := fsFlags.Parse(args); err != nil {
+		return 2
+	}
+
+	tokPath := auth.DefaultTokenFilePath()
+	var tok string
+	var err error
+	if *rotate {
+		tok, err = auth.RotateToken(tokPath)
+	} else {
+		tok, err = auth.LoadOrCreateToken("", tokPath)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "token error: %v\n", err)
+		return 1
+	}
+
+	dashURL := defaultURL
+	daemonRunning := false
+	if meta, perr := readPIDFile(pidFilePath()); perr == nil && isProcessAlive(meta.PID) {
+		daemonRunning = true
+		if meta.URL != "" {
+			dashURL = meta.URL
+		} else if meta.Addr != "" {
+			dashURL = normalizeDashboardURL(meta.Addr)
+		}
+	}
+	if strings.TrimSpace(*addr) != "" {
+		dashURL = normalizeDashboardURL(*addr)
+	}
+
+	fmt.Printf("Token:      %s\n", tok)
+	fmt.Printf("Token file: %s\n", tokPath)
+	fmt.Printf("Login URL:  %s\n", buildLoginURL(dashURL, tok))
+	if *rotate && daemonRunning {
+		fmt.Println("Note: daemon is running; run 'agy-pulse restart' to apply the rotated token.")
 	}
 	return 0
 }

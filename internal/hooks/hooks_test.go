@@ -148,3 +148,36 @@ func TestStatusLineTeeForwardsBoth(t *testing.T) {
 		t.Fatalf("expected telemetry POST %q, got %q", payload, gotTelemetry)
 	}
 }
+
+func TestHookAndTelemetryAttachBearerToken(t *testing.T) {
+	const testToken = "ap_hook_secret_1234"
+	var hookAuth string
+	var telAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/hook":
+			hookAuth = r.Header.Get("Authorization")
+		case "/api/telemetry":
+			telAuth = r.Header.Get("Authorization")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	var stdout bytes.Buffer
+	if err := SendHookWithToken("Stop", strings.NewReader(`{"conversationId":"conv-auth"}`), &stdout, srv.URL, testToken); err != nil {
+		t.Fatalf("SendHookWithToken failed: %v", err)
+	}
+	if hookAuth != "Bearer "+testToken {
+		t.Fatalf("expected Authorization Bearer %s on /api/hook, got %q", testToken, hookAuth)
+	}
+
+	var telOut, telErr bytes.Buffer
+	if err := StatusLineTeeWithToken(strings.NewReader(`{"conversation_id":"conv-auth"}`), &telOut, &telErr, srv.URL, testToken, nil); err != nil {
+		t.Fatalf("StatusLineTeeWithToken failed: %v", err)
+	}
+	if telAuth != "Bearer "+testToken {
+		t.Fatalf("expected Authorization Bearer %s on /api/telemetry, got %q", testToken, telAuth)
+	}
+}

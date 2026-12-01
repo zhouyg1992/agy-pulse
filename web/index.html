@@ -180,6 +180,32 @@
       </main>
     </div>
 
+    <div id="auth-overlay" class="auth-overlay is-hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="auth-card">
+        <div class="auth-badge" aria-hidden="true">
+          <svg class="icon-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </div>
+        <h2 id="auth-title" class="auth-title">AGY Pulse Authentication</h2>
+        <p class="auth-hint">Run <code>agy-pulse token</code> to view your local access token</p>
+        <form id="auth-form" class="auth-form">
+          <input
+            id="auth-token-input"
+            class="auth-input"
+            type="password"
+            placeholder="Paste token (ap_...)"
+            autocomplete="current-password"
+            spellcheck="false"
+            required
+          />
+          <button class="auth-submit" type="submit">Unlock Dashboard</button>
+        </form>
+        <p id="auth-error" class="auth-error is-hidden" role="alert"></p>
+      </div>
+    </div>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>

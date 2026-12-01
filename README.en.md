@@ -81,12 +81,14 @@ go build -o agy-pulse ./cmd/agy-pulse
 
 | Command / Flag | Description |
 | :--- | :--- |
-| `agy-pulse start [--open]` | Start as a background daemon (`--open` launches your browser; accepts all `serve` flags) |
+| `agy-pulse start [--open]` | Start as a background daemon (`--open` launches your browser with auth; accepts all `serve` flags) |
 | `agy-pulse stop` | Stop the running background daemon |
 | `agy-pulse restart` | Restart the background daemon |
 | `agy-pulse status` | Show daemon running status, PID, URL, source, and log path |
 | `agy-pulse logs [-n 50]` | Print the last `N` lines from `~/.local/state/agy-pulse/agy-pulse.log` |
+| `agy-pulse token [--rotate]` | Print the current access token and login URL (pass `--rotate` to generate a new token) |
 | `agy-pulse [serve] [-d]` | Start the sidecar HTTP/SSE server (`127.0.0.1:4318`; pass `-d`/`--daemon` for background) |
+| `--token <tok>` / `--no-auth` | Provide a custom access token or disable auth (also configurable via `AGY_PULSE_TOKEN`) |
 | `--source all\|agy\|codex` | Filter session discovery: all providers, Antigravity only, or Codex only |
 | `--addr 127.0.0.1:4318` | Custom HTTP listen address |
 | `--brain-dir <dirs>` | Comma-separated custom AGY brain root directories |
@@ -96,6 +98,14 @@ go build -o agy-pulse ./cmd/agy-pulse
 | `agy-pulse uninstall-hooks` | Optional: remove `agy-pulse` hooks from `hooks.json` |
 | `agy-pulse statusline-tee -- <cmd>` | Optional: mirror `agy` `statusLine` telemetry while passing stdin/stdout to `<cmd>` |
 | `agy-pulse version` | Print the installed version |
+
+### Token Security (Enabled by Default)
+
+- On first startup, `agy-pulse` generates a random `ap_...` access token and persists it with `0600` permissions at `~/.local/state/agy-pulse/auth.token`.
+- All `/api/sessions`, `/api/events`, `/api/hook`, and `/api/telemetry` endpoints require authentication (leaving `/api/health` and `/api/auth*` open for liveness checks and browser login).
+- Passing `?token=...` (such as via `agy-pulse start --open`) sets an `HttpOnly` session cookie and strips the token from the URL bar; alternatively paste the token from `agy-pulse token` into the login prompt.
+- `agy-pulse hook` and `agy-pulse statusline-tee` automatically read `auth.token` (or `AGY_PULSE_TOKEN`) and send `Authorization: Bearer <token>`.
+- Rotate anytime with `agy-pulse token --rotate && agy-pulse restart`.
 
 ### Optional: `statusLine` Tee with `agybar`
 

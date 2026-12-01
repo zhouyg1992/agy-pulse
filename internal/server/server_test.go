@@ -119,3 +119,100 @@ func TestServerSSEAndEndpoints(t *testing.T) {
 		t.Fatalf("expected telemetry context pct 42.5, got %+v", detail.Telemetry)
 	}
 }
+
+func TestServerAuthTokenEnforcement(t *testing.T) {
+	hub := NewHub(false)
+	const secret = "ap_test_secret_token_123456"
+	ts := httptest.NewServer(NewHandlerWithToken(hub, nil, secret))
+	defer ts.Close()
+
+	// 1. /api/health and /api/auth/status remain public; protected endpoints reject unauthenticated requests.
+	healthResp, err := http.Get(ts.URL + "/api/health")
+	if err != nil {
+		t.Fatalf("GET /api/health: %v", err)
+	}
+	healthResp.Body.Close()
+	if healthResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/health, got %d", healthResp.StatusCode)
+	}
+
+	unauthResp, err := http.Get(ts.URL + "/api/sessions")
+	if err != nil {
+		t.Fatalf("GET /api/sessions: %v", err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/sessions, got %d", unauthResp.StatusCode)
+	}
+
+	hookUnauth, err := http.Post(ts.URL+"/api/hook", "application/json", bytes.NewBufferString(`{"event":"Stop","conversationId":"c1"}`))
+	if err != nil {
+		t.Fatalf("POST /api/hook unauth: %v", err)
+	}
+	hookUnauth.Body.Close()
+	if hookUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/hook, got %d", hookUnauth.StatusCode)
+	}
+
+	// 2. Bearer Authorization header succeeds.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/sessions", nil)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	authResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/sessions with Bearer: %v", err)
+	}
+	authResp.Body.Close()
+	if authResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with Bearer token, got %d", authResp.StatusCode)
+	}
+
+	// 3. POST /api/auth rejects wrong token and sets cookie on valid token.
+	badLogin, err := http.Post(ts.URL+"/api/auth", "application/json", bytes.NewBufferString(`{"token":"wrong"}`))
+	if err != nil {
+		t.Fatalf("POST /api/auth wrong: %v", err)
+	}
+	badLogin.Body.Close()
+	if badLogin.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong login token, got %d", badLogin.StatusCode)
+	}
+
+	goodLogin, err := http.Post(ts.URL+"/api/auth", "application/json", bytes.NewBufferString(`{"token":"`+secret+`"}`))
+	if err != nil {
+		t.Fatalf("POST /api/auth valid: %v", err)
+	}
+	cookies := goodLogin.Cookies()
+	goodLogin.Body.Close()
+	if goodLogin.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for valid login token, got %d", goodLogin.StatusCode)
+	}
+	var authCookie *http.Cookie
+	for _, c := range cookies {
+		if c.Name == authCookieName {
+			authCookie = c
+		}
+	}
+	if authCookie == nil || authCookie.Value != secret {
+		t.Fatalf("expected %s cookie to be set, got %+v", authCookieName, cookies)
+	}
+
+	cookieReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/sessions", nil)
+	cookieReq.AddCookie(authCookie)
+	cookieResp, err := http.DefaultClient.Do(cookieReq)
+	if err != nil {
+		t.Fatalf("GET /api/sessions with cookie: %v", err)
+	}
+	cookieResp.Body.Close()
+	if cookieResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with auth cookie, got %d", cookieResp.StatusCode)
+	}
+
+	// 4. POST /api/auth/logout clears cookie.
+	logoutResp, err := http.Post(ts.URL+"/api/auth/logout", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/auth/logout: %v", err)
+	}
+	logoutResp.Body.Close()
+	if logoutResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on logout, got %d", logoutResp.StatusCode)
+	}
+}

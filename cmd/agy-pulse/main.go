@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zhouyg1992/agy-pulse/internal/auth"
 	"github.com/zhouyg1992/agy-pulse/internal/hooks"
 	"github.com/zhouyg1992/agy-pulse/internal/server"
 	"github.com/zhouyg1992/agy-pulse/internal/transcript"
@@ -57,6 +58,8 @@ func main() {
 		os.Exit(runStatus(os.Args[2:]))
 	case "logs":
 		os.Exit(runLogs(os.Args[2:]))
+	case "token":
+		os.Exit(runToken(os.Args[2:]))
 	case "hook":
 		os.Exit(runHook(os.Args[2:]))
 	case "install-hooks":
@@ -79,6 +82,8 @@ func runServe(args []string) int {
 	codexDirsFlag := fsFlags.String("codex-dir", "", "Comma-separated Codex session directories to watch (defaults to ~/.codex/sessions)")
 	sourceFlag := fsFlags.String("source", "all", "Session sources to watch: all, agy, or codex")
 	devWeb := fsFlags.String("dev-web", "", "Serve web assets from local directory instead of embedded FS")
+	tokenFlag := fsFlags.String("token", "", "Access token (auto-generated in auth.token if omitted)")
+	noAuth := fsFlags.Bool("no-auth", false, "Disable token authentication (not recommended)")
 	var daemon bool
 	fsFlags.BoolVar(&daemon, "d", false, "Run in background daemon mode")
 	fsFlags.BoolVar(&daemon, "daemon", false, "Run in background daemon mode")
@@ -97,7 +102,23 @@ func runServe(args []string) int {
 		if strings.TrimSpace(*devWeb) != "" {
 			forwarded = append(forwarded, "--dev-web", *devWeb)
 		}
+		if *noAuth {
+			forwarded = append(forwarded, "--no-auth")
+		} else if strings.TrimSpace(*tokenFlag) != "" {
+			forwarded = append(forwarded, "--token", strings.TrimSpace(*tokenFlag))
+		}
 		return runStart(forwarded)
+	}
+
+	var authToken string
+	tokenFile := auth.DefaultTokenFilePath()
+	if !*noAuth {
+		var err error
+		authToken, err = auth.LoadOrCreateToken(*tokenFlag, tokenFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "resolve auth token: %v\n", err)
+			return 1
+		}
 	}
 
 	defer removePIDFileIfMatches(pidFilePath(), os.Getpid())
@@ -152,7 +173,7 @@ func runServe(args []string) int {
 
 	httpServer := &http.Server{
 		Addr:              *addr,
-		Handler:           server.NewHandler(hub, staticFS),
+		Handler:           server.NewHandlerWithToken(hub, staticFS, authToken),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -182,7 +203,13 @@ func runServe(args []string) int {
 		_ = httpServer.Shutdown(shutCtx)
 	}()
 
-	fmt.Printf("AGY Pulse running at http://%s\n", *addr)
+	dashURL := normalizeDashboardURL(*addr)
+	if authToken != "" {
+		fmt.Printf("AGY Pulse running at %s\n", buildLoginURL(dashURL, authToken))
+		fmt.Printf("Auth token file: %s\n", tokenFile)
+	} else {
+		fmt.Printf("AGY Pulse running at %s (auth disabled)\n", dashURL)
+	}
 	if len(brainDirs) > 0 {
 		fmt.Printf("Watching AGY brain dir(s): %s\n", strings.Join(brainDirs, ", "))
 	}
@@ -201,6 +228,7 @@ func runServe(args []string) int {
 func runHook(args []string) int {
 	fsFlags := flag.NewFlagSet("hook", flag.ContinueOnError)
 	targetURL := fsFlags.String("url", defaultURL, "AGY Pulse server URL")
+	tokenFlag := fsFlags.String("token", "", "Bearer auth token (defaults to AGY_PULSE_TOKEN or auth.token)")
 	if err := fsFlags.Parse(args); err != nil {
 		fmt.Println("{}")
 		return 0
@@ -209,7 +237,8 @@ func runHook(args []string) int {
 	if fsFlags.NArg() > 0 {
 		eventName = fsFlags.Arg(0)
 	}
-	_ = hooks.SendHook(eventName, os.Stdin, os.Stdout, *targetURL)
+	tok := auth.ReadStoredToken(*tokenFlag, auth.DefaultTokenFilePath())
+	_ = hooks.SendHookWithToken(eventName, os.Stdin, os.Stdout, *targetURL, tok)
 	return 0
 }
 
@@ -259,11 +288,13 @@ func runUninstallHooks(args []string) int {
 func runStatusLineTee(args []string) int {
 	fsFlags := flag.NewFlagSet("statusline-tee", flag.ContinueOnError)
 	targetURL := fsFlags.String("url", defaultURL, "AGY Pulse server URL")
+	tokenFlag := fsFlags.String("token", "", "Bearer auth token (defaults to AGY_PULSE_TOKEN or auth.token)")
 	if err := fsFlags.Parse(args); err != nil {
 		return 2
 	}
 	downstream := fsFlags.Args()
-	if err := hooks.StatusLineTee(os.Stdin, os.Stdout, os.Stderr, *targetURL, downstream); err != nil {
+	tok := auth.ReadStoredToken(*tokenFlag, auth.DefaultTokenFilePath())
+	if err := hooks.StatusLineTeeWithToken(os.Stdin, os.Stdout, os.Stderr, *targetURL, tok, downstream); err != nil {
 		return 1
 	}
 	return 0
@@ -273,13 +304,14 @@ func printUsage() {
 	fmt.Print(`AGY Pulse — Real-time sidecar telemetry dashboard for agy & Codex CLI
 
 Usage:
-  agy-pulse start [--open] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--brain-dir <dir>] [--codex-dir <dir>]
+  agy-pulse start [--open] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--token <tok>|--no-auth] [--brain-dir <dir>] [--codex-dir <dir>]
   agy-pulse stop | restart | status | logs [-n 50]
-  agy-pulse [serve] [-d|--daemon] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--brain-dir <dir>] [--codex-dir <dir>] [--dev-web <dir>]
-  agy-pulse hook <EventName> [--url http://127.0.0.1:4318]
+  agy-pulse token [--rotate] [--addr 127.0.0.1:4318]
+  agy-pulse [serve] [-d|--daemon] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--token <tok>|--no-auth] [--brain-dir <dir>] [--codex-dir <dir>] [--dev-web <dir>]
+  agy-pulse hook <EventName> [--url http://127.0.0.1:4318] [--token <tok>]
   agy-pulse install-hooks [--hooks-file ~/.gemini/config/hooks.json] [--url http://127.0.0.1:4318]
   agy-pulse uninstall-hooks [--hooks-file ~/.gemini/config/hooks.json]
-  agy-pulse statusline-tee [--url http://127.0.0.1:4318] -- <cmd> [args...]
+  agy-pulse statusline-tee [--url http://127.0.0.1:4318] [--token <tok>] -- <cmd> [args...]
   agy-pulse version
 `)
 }

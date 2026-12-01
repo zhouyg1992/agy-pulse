@@ -74,6 +74,10 @@ const dom = {
   autoscrollBtn: document.getElementById("autoscroll-btn"),
   canvasStage: document.getElementById("canvas-stage"),
   canvas: document.getElementById("topology-canvas"),
+  authOverlay: document.getElementById("auth-overlay"),
+  authForm: document.getElementById("auth-form"),
+  authTokenInput: document.getElementById("auth-token-input"),
+  authError: document.getElementById("auth-error"),
 };
 
 // ---------------------------------------------------------------------------
@@ -1618,8 +1622,118 @@ function buildHookNode(hook) {
 // ---------------------------------------------------------------------------
 // SSE & REST Fetching
 // ---------------------------------------------------------------------------
+let sseSource = null;
+let authCheckInFlight = false;
+
+function showAuthOverlay(errMsg = "") {
+  if (!dom.authOverlay) return;
+  dom.authOverlay.classList.remove("is-hidden");
+  if (dom.authError) {
+    if (errMsg) {
+      dom.authError.textContent = errMsg;
+      dom.authError.classList.remove("is-hidden");
+    } else {
+      dom.authError.textContent = "";
+      dom.authError.classList.add("is-hidden");
+    }
+  }
+  if (dom.authTokenInput) {
+    dom.authTokenInput.focus();
+  }
+}
+
+function hideAuthOverlay() {
+  if (!dom.authOverlay) return;
+  dom.authOverlay.classList.add("is-hidden");
+  if (dom.authError) {
+    dom.authError.textContent = "";
+    dom.authError.classList.add("is-hidden");
+  }
+}
+
+async function verifyAuthStatusAndGate() {
+  if (authCheckInFlight) return;
+  authCheckInFlight = true;
+  try {
+    const res = await fetch("/api/auth/status", { cache: "no-store" });
+    if (!res.ok) return;
+    const status = await res.json();
+    if (status.authRequired && !status.authenticated) {
+      if (sseSource) {
+        sseSource.close();
+        sseSource = null;
+      }
+      dom.sseConnLabel.textContent = "Locked";
+      dom.sseConnLabel.classList.remove("is-connected");
+      showAuthOverlay("Authentication required");
+    }
+  } catch {
+    // ignore transient network check errors
+  } finally {
+    authCheckInFlight = false;
+  }
+}
+
+async function bootstrapAuthAndConnect() {
+  try {
+    const res = await fetch("/api/auth/status", { cache: "no-store" });
+    if (res.ok) {
+      const status = await res.json();
+      if (status.authRequired && !status.authenticated) {
+        dom.sseConnLabel.textContent = "Locked";
+        dom.sseConnLabel.classList.remove("is-connected");
+        showAuthOverlay();
+        return;
+      }
+    }
+  } catch {
+    // fall through to EventSource if status probe fails transiently
+  }
+  hideAuthOverlay();
+  connectSSE();
+}
+
+if (dom.authForm) {
+  dom.authForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const token = dom.authTokenInput ? dom.authTokenInput.value.trim() : "";
+    if (!token) {
+      showAuthOverlay("Please enter an access token");
+      return;
+    }
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      if (!res.ok) {
+        let msg = "Invalid access token";
+        try {
+          const data = await res.json();
+          if (data && data.error) msg = data.error;
+        } catch {
+          // ignore json parse failure
+        }
+        showAuthOverlay(msg);
+        return;
+      }
+      if (dom.authTokenInput) dom.authTokenInput.value = "";
+      hideAuthOverlay();
+      connectSSE();
+    } catch {
+      showAuthOverlay("Failed to reach server");
+    }
+  });
+}
+
 function connectSSE() {
+  if (sseSource) {
+    sseSource.close();
+    sseSource = null;
+  }
   const es = new EventSource("/api/events");
+  sseSource = es;
 
   es.onopen = () => {
     dom.sseConnLabel.textContent = "SSE Connected";
@@ -1629,6 +1743,7 @@ function connectSSE() {
   es.onerror = () => {
     dom.sseConnLabel.textContent = "Reconnecting…";
     dom.sseConnLabel.classList.remove("is-connected");
+    verifyAuthStatusAndGate();
   };
 
   es.addEventListener("snapshot", (e) => {
@@ -1734,6 +1849,14 @@ async function selectSession(id) {
   const reqSeq = ++selectSeq;
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+    if (res.status === 401) {
+      if (sseSource) {
+        sseSource.close();
+        sseSource = null;
+      }
+      showAuthOverlay("Authentication required");
+      return;
+    }
     if (!res.ok || reqSeq !== selectSeq) return;
     const detail = await res.json();
     if (reqSeq !== selectSeq) return;
@@ -2171,4 +2294,4 @@ function hexAlpha(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-connectSSE();
+bootstrapAuthAndConnect();

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zhouyg1992/agy-pulse/internal/auth"
 	"github.com/zhouyg1992/agy-pulse/internal/model"
 )
 
@@ -58,8 +59,14 @@ func IsInstalled(hooksFilePath string) bool {
 }
 
 // SendHook reads an agy hook payload from stdin, forwards a normalized HookEvent
-// to targetURL/api/hook with a strict 200ms timeout, and always writes "{}\n" to stdout.
+// to targetURL/api/hook with a strict 200ms timeout (using stored auth token if any),
+// and always writes "{}\n" to stdout.
 func SendHook(eventName string, stdin io.Reader, stdout io.Writer, targetURL string) error {
+	return SendHookWithToken(eventName, stdin, stdout, targetURL, auth.ReadStoredToken("", auth.DefaultTokenFilePath()))
+}
+
+// SendHookWithToken forwards a normalized HookEvent using an explicit Bearer token when non-empty.
+func SendHookWithToken(eventName string, stdin io.Reader, stdout io.Writer, targetURL, token string) error {
 	defer func() {
 		_, _ = io.WriteString(stdout, "{}\n")
 	}()
@@ -103,6 +110,9 @@ func SendHook(eventName string, stdin io.Reader, stdout io.Writer, targetURL str
 		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if tok := strings.TrimSpace(token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 
 	client := &http.Client{Timeout: 200 * time.Millisecond}
 	resp, err := client.Do(req)
@@ -173,9 +183,14 @@ func UninstallHooks(hooksFilePath string) error {
 	return writeJSONObjectAtomic(hooksFilePath, root)
 }
 
-// StatusLineTee reads statusLine JSON from stdin, asynchronously forwards a copy to targetURL/api/telemetry,
-// and executes downstreamCmd (e.g. agybar) with identical stdin/stdout/stderr.
+// StatusLineTee reads statusLine JSON from stdin, asynchronously forwards a copy to targetURL/api/telemetry
+// (attaching the stored auth token if present), and executes downstreamCmd with identical stdin/stdout/stderr.
 func StatusLineTee(stdin io.Reader, stdout, stderr io.Writer, targetURL string, downstreamCmd []string) error {
+	return StatusLineTeeWithToken(stdin, stdout, stderr, targetURL, auth.ReadStoredToken("", auth.DefaultTokenFilePath()), downstreamCmd)
+}
+
+// StatusLineTeeWithToken forwards statusLine telemetry with an explicit Bearer token when non-empty.
+func StatusLineTeeWithToken(stdin io.Reader, stdout, stderr io.Writer, targetURL, token string, downstreamCmd []string) error {
 	rawBytes, err := io.ReadAll(io.LimitReader(stdin, 2*1024*1024))
 	if err != nil {
 		return err
@@ -195,6 +210,9 @@ func StatusLineTee(stdin io.Reader, stdout, stderr io.Writer, targetURL string, 
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if tok := strings.TrimSpace(token); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 		client := &http.Client{Timeout: 100 * time.Millisecond}
 		resp, doErr := client.Do(req)
 		if doErr == nil && resp != nil {
