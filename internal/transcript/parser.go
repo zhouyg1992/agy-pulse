@@ -46,6 +46,12 @@ type pendingTool struct {
 	PlannerTime time.Time
 }
 
+// LineParser parses individual NDJSON transcript lines into normalized StepEvents.
+type LineParser interface {
+	ParseLines(line []byte) ([]model.StepEvent, error)
+	PendingCount() int
+}
+
 // ConvParser maintains incremental per-conversation state while parsing NDJSON lines.
 type ConvParser struct {
 	ConversationID string
@@ -55,6 +61,16 @@ type ConvParser struct {
 // NewConvParser creates a stateful parser for a single conversation's transcript.
 func NewConvParser(conversationID string) *ConvParser {
 	return &ConvParser{ConversationID: conversationID}
+}
+
+// ParseLines adapts ParseLine to LineParser and tags emitted events with provider "agy".
+func (p *ConvParser) ParseLines(line []byte) ([]model.StepEvent, error) {
+	ev, err := p.ParseLine(line)
+	if err != nil || ev == nil {
+		return nil, err
+	}
+	ev.Provider = "agy"
+	return []model.StepEvent{*ev}, nil
 }
 
 // ParseLine parses one complete NDJSON line from transcript.jsonl into a StepEvent.
@@ -181,7 +197,7 @@ func summarizeToolCall(name string, args map[string]any) string {
 	if len(args) == 0 {
 		return name + "()"
 	}
-	priorityKeys := []string{"Path", "path", "CommandLine", "command", "Query", "query", "Pattern", "pattern", "Role", "TypeName", "URL", "url", "TaskId", "Action"}
+	priorityKeys := []string{"Path", "path", "CommandLine", "command", "cmd", "Query", "query", "Pattern", "pattern", "Role", "TypeName", "URL", "url", "TaskId", "Action"}
 	for _, key := range priorityKeys {
 		if rawVal, ok := args[key]; ok {
 			val := strings.TrimSpace(fmt.Sprintf("%v", rawVal))

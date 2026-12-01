@@ -162,15 +162,55 @@ const SATELLITES = [
 
 function classifyTool(name) {
   const n = (name || "").toLowerCase();
-  if (n.includes("file") || n.includes("dir") || n.includes("grep") || n.includes("find")) return "FS";
-  if (n.includes("command") || n.includes("task") || n.includes("shell") || n.includes("exec")) return "SHELL";
-  if (n.includes("web") || n.includes("search") || n.includes("browser") || n.includes("url")) return "WEB";
-  if (n.includes("subagent") || n.includes("message") || n.includes("swarm")) return "SUBAGENT";
+  if (
+    n.includes("write_stdin") ||
+    n.includes("exec_command") ||
+    n.includes("command") ||
+    n.includes("task") ||
+    n.includes("shell") ||
+    n.includes("exec") ||
+    n.includes("bash") ||
+    n.includes("terminal")
+  ) {
+    return "SHELL";
+  }
+  if (
+    n.includes("apply_patch") ||
+    n.includes("patch") ||
+    n.includes("file") ||
+    n.includes("dir") ||
+    n.includes("grep") ||
+    n.includes("find") ||
+    n.includes("read") ||
+    n.includes("write") ||
+    n.includes("edit") ||
+    n.includes("view") ||
+    n.includes("list")
+  ) {
+    return "FS";
+  }
+  if (n.includes("web") || n.includes("search") || n.includes("browser") || n.includes("url") || n.includes("fetch")) {
+    return "WEB";
+  }
+  if (
+    n.includes("subagent") ||
+    n.includes("spawn_agent") ||
+    n.includes("send_input") ||
+    n.includes("wait_agent") ||
+    n.includes("close_agent") ||
+    n.includes("message") ||
+    n.includes("swarm") ||
+    n.includes("agent")
+  ) {
+    return "SUBAGENT";
+  }
   return "MCP";
 }
 
 function getLayout(w, h) {
   const axisY = h * 0.41;
+  const sess = currentSession();
+  const isCodex = sess && sess.provider === "codex";
   const user = {
     x: w * 0.11,
     y: axisY,
@@ -182,7 +222,7 @@ function getLayout(w, h) {
     x: w * 0.38,
     y: axisY,
     r: Math.min(40, w * 0.054, h * 0.12),
-    label: "AGY CORE",
+    label: isCodex ? "CODEX CORE" : "AGY CORE",
     sub: "Orchestrator",
   };
   const llm = {
@@ -1271,8 +1311,9 @@ function renderHeader() {
     for (const s of state.sessions) {
       const opt = document.createElement("option");
       opt.value = s.id;
+      const srcTag = s.provider === "codex" ? "[CODEX] " : "[AGY] ";
       const prefix = s.liveState !== "idle" ? `[${s.liveState.toUpperCase()}] ` : "";
-      opt.textContent = `${prefix}${s.title || s.id.slice(0, 8)} (${s.stepCount})`;
+      opt.textContent = `${srcTag}${prefix}${s.title || s.id.slice(0, 8)} (${s.stepCount})`;
       dom.sessionSelect.appendChild(opt);
     }
     dom.sessionSelect.value = prevVal;

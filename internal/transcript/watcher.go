@@ -1,12 +1,16 @@
 package transcript
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,41 +22,54 @@ const (
 	defaultInitialMaxSess = 20
 )
 
+var reCodexRolloutUUID = regexp.MustCompile(`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
+
 // EventHandler is invoked whenever new parsed steps are discovered for a conversation.
 type EventHandler func(steps []model.StepEvent, pendingTools int, isInitial bool)
 
 type fileState struct {
-	path   string
-	convID string
-	offset int64
-	parser *ConvParser
+	path     string
+	convID   string
+	provider string
+	offset   int64
+	parser   LineParser
 }
 
 type discoveredTranscript struct {
-	convID  string
-	path    string
-	modTime time.Time
+	convID   string
+	provider string
+	path     string
+	modTime  time.Time
 }
 
-// Watcher incrementally tails transcript.jsonl files across one or more brain directories.
+// Watcher incrementally tails transcript.jsonl and Codex rollout JSONL files.
 type Watcher struct {
 	brainDirs      []string
+	codexDirs      []string
 	pollInterval   time.Duration
 	initialMaxSess int
 	handler        EventHandler
 
-	mu    sync.Mutex
-	files map[string]*fileState // keyed by conversation ID
+	mu           sync.Mutex
+	files        map[string]*fileState // keyed by conversation ID
+	ignoredPaths map[string]bool
 }
 
-// NewWatcher creates a new Watcher for the provided brain root directories.
+// NewWatcher creates a new Watcher for the provided Antigravity brain root directories.
 func NewWatcher(brainDirs []string, handler EventHandler) *Watcher {
+	return NewMultiWatcher(brainDirs, nil, handler)
+}
+
+// NewMultiWatcher creates a Watcher observing both Antigravity brainDirs and Codex session dirs.
+func NewMultiWatcher(brainDirs, codexDirs []string, handler EventHandler) *Watcher {
 	return &Watcher{
 		brainDirs:      brainDirs,
+		codexDirs:      codexDirs,
 		pollInterval:   defaultPollInterval,
 		initialMaxSess: defaultInitialMaxSess,
 		handler:        handler,
 		files:          make(map[string]*fileState),
+		ignoredPaths:   make(map[string]bool),
 	}
 }
 
@@ -69,6 +86,19 @@ func DefaultBrainDirs() []string {
 		dirs = append(dirs, appBrain)
 	}
 	return dirs
+}
+
+// DefaultCodexDirs returns ~/.codex/sessions if the directory exists locally.
+func DefaultCodexDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	sessionsDir := filepath.Join(home, ".codex", "sessions")
+	if info, err := os.Stat(sessionsDir); err == nil && info.IsDir() {
+		return []string{sessionsDir}
+	}
+	return nil
 }
 
 // SyncInitial discovers up to the N most recently modified transcripts and reads them from byte 0.
@@ -142,13 +172,95 @@ func (w *Watcher) discoverTranscripts() []discoveredTranscript {
 			}
 			seen[convID] = struct{}{}
 			out = append(out, discoveredTranscript{
-				convID:  convID,
-				path:    tPath,
-				modTime: info.ModTime(),
+				convID:   convID,
+				provider: "agy",
+				path:     tPath,
+				modTime:  info.ModTime(),
 			})
 		}
 	}
+
+	for _, root := range w.codexDirs {
+		if root == "" {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			name := d.Name()
+			if !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, ".jsonl") {
+				return nil
+			}
+			convID := codexConvIDFromName(name)
+			if _, dup := seen[convID]; dup {
+				return nil
+			}
+			if w.isIgnoredCodexRollout(convID, path) {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			seen[convID] = struct{}{}
+			out = append(out, discoveredTranscript{
+				convID:   convID,
+				provider: "codex",
+				path:     path,
+				modTime:  info.ModTime(),
+			})
+			return nil
+		})
+	}
 	return out
+}
+
+func codexConvIDFromName(name string) string {
+	stem := strings.TrimSuffix(name, ".jsonl")
+	if m := reCodexRolloutUUID.FindStringSubmatch(stem); len(m) == 2 {
+		return "codex:" + m[1]
+	}
+	return "codex:" + stem
+}
+
+func (w *Watcher) isIgnoredCodexRollout(convID, path string) bool {
+	w.mu.Lock()
+	if w.ignoredPaths[path] {
+		w.mu.Unlock()
+		return true
+	}
+	_, alreadyTracked := w.files[convID]
+	w.mu.Unlock()
+	if alreadyTracked {
+		return false
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	r := bufio.NewReaderSize(f, 32*1024)
+	firstLine, err := r.ReadString('\n')
+	_ = f.Close()
+	if err != nil && firstLine == "" {
+		return false
+	}
+
+	if strings.Contains(firstLine, `"guardian_review"`) {
+		w.mu.Lock()
+		w.ignoredPaths[path] = true
+		w.mu.Unlock()
+		return true
+	}
+	return false
+}
+
+func newLineParser(convID, provider string) LineParser {
+	if provider == "codex" {
+		return NewCodexParser(convID)
+	}
+	return NewConvParser(convID)
 }
 
 func (w *Watcher) processFile(item discoveredTranscript, isInitial bool) {
@@ -156,16 +268,18 @@ func (w *Watcher) processFile(item discoveredTranscript, isInitial bool) {
 	st, ok := w.files[item.convID]
 	if !ok {
 		st = &fileState{
-			path:   item.path,
-			convID: item.convID,
-			offset: 0,
-			parser: NewConvParser(item.convID),
+			path:     item.path,
+			convID:   item.convID,
+			provider: item.provider,
+			offset:   0,
+			parser:   newLineParser(item.convID, item.provider),
 		}
 		w.files[item.convID] = st
-	} else if st.path != item.path {
+	} else if st.path != item.path || st.provider != item.provider {
 		st.path = item.path
+		st.provider = item.provider
 		st.offset = 0
-		st.parser = NewConvParser(item.convID)
+		st.parser = newLineParser(item.convID, item.provider)
 	}
 	w.mu.Unlock()
 
@@ -183,7 +297,7 @@ func (w *Watcher) processFile(item discoveredTranscript, isInitial bool) {
 	if size < st.offset {
 		// File was truncated or replaced; reset cleanly.
 		st.offset = 0
-		st.parser = NewConvParser(item.convID)
+		st.parser = newLineParser(item.convID, item.provider)
 	}
 	if size == st.offset {
 		return
@@ -212,11 +326,11 @@ func (w *Watcher) processFile(item discoveredTranscript, isInitial bool) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		ev, err := st.parser.ParseLine(line)
-		if err != nil || ev == nil {
+		parsed, err := st.parser.ParseLines(line)
+		if err != nil || len(parsed) == 0 {
 			continue
 		}
-		steps = append(steps, *ev)
+		steps = append(steps, parsed...)
 	}
 
 	if len(steps) > 0 && w.handler != nil {

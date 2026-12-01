@@ -58,26 +58,52 @@ func runServe(args []string) int {
 	fsFlags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fsFlags.String("addr", defaultAddr, "HTTP listen address (host:port)")
 	brainDirsFlag := fsFlags.String("brain-dir", "", "Comma-separated brain directories to watch (defaults to ~/.gemini/antigravity-cli/brain)")
+	codexDirsFlag := fsFlags.String("codex-dir", "", "Comma-separated Codex session directories to watch (defaults to ~/.codex/sessions)")
+	sourceFlag := fsFlags.String("source", "all", "Session sources to watch: all, agy, or codex")
 	devWeb := fsFlags.String("dev-web", "", "Serve web assets from local directory instead of embedded FS")
 	if err := fsFlags.Parse(args); err != nil {
 		return 2
 	}
 
+	srcMode := strings.ToLower(strings.TrimSpace(*sourceFlag))
+	if srcMode == "" {
+		srcMode = "all"
+	}
+	if srcMode != "all" && srcMode != "agy" && srcMode != "codex" {
+		fmt.Fprintf(os.Stderr, "invalid --source %q (must be all, agy, or codex)\n", *sourceFlag)
+		return 2
+	}
+
 	var brainDirs []string
-	if strings.TrimSpace(*brainDirsFlag) != "" {
-		for _, p := range strings.Split(*brainDirsFlag, ",") {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				brainDirs = append(brainDirs, trimmed)
+	if srcMode == "all" || srcMode == "agy" {
+		if strings.TrimSpace(*brainDirsFlag) != "" {
+			for _, p := range strings.Split(*brainDirsFlag, ",") {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					brainDirs = append(brainDirs, trimmed)
+				}
 			}
+		} else {
+			brainDirs = transcript.DefaultBrainDirs()
 		}
-	} else {
-		brainDirs = transcript.DefaultBrainDirs()
+	}
+
+	var codexDirs []string
+	if srcMode == "all" || srcMode == "codex" {
+		if strings.TrimSpace(*codexDirsFlag) != "" {
+			for _, p := range strings.Split(*codexDirsFlag, ",") {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					codexDirs = append(codexDirs, trimmed)
+				}
+			}
+		} else {
+			codexDirs = transcript.DefaultCodexDirs()
+		}
 	}
 
 	hooksInstalled := hooks.IsInstalled(hooks.DefaultHooksFilePath())
 	hub := server.NewHub(hooksInstalled)
 
-	watcher := transcript.NewWatcher(brainDirs, hub.IngestSteps)
+	watcher := transcript.NewMultiWatcher(brainDirs, codexDirs, hub.IngestSteps)
 	if err := watcher.SyncInitial(); err != nil {
 		fmt.Fprintf(os.Stderr, "initial transcript sync warning: %v\n", err)
 	}
@@ -120,7 +146,12 @@ func runServe(args []string) int {
 	}()
 
 	fmt.Printf("AGY Pulse running at http://%s\n", *addr)
-	fmt.Printf("Watching brain dir(s): %s\n", strings.Join(brainDirs, ", "))
+	if len(brainDirs) > 0 {
+		fmt.Printf("Watching AGY brain dir(s): %s\n", strings.Join(brainDirs, ", "))
+	}
+	if len(codexDirs) > 0 {
+		fmt.Printf("Watching Codex session dir(s): %s\n", strings.Join(codexDirs, ", "))
+	}
 	fmt.Printf("Hooks installed: %v\n", hooksInstalled)
 
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -202,10 +233,10 @@ func runStatusLineTee(args []string) int {
 }
 
 func printUsage() {
-	fmt.Print(`AGY Pulse — Real-time sidecar telemetry dashboard for agy CLI
+	fmt.Print(`AGY Pulse — Real-time sidecar telemetry dashboard for agy & Codex CLI
 
 Usage:
-  agy-pulse [serve] [--addr 127.0.0.1:4318] [--brain-dir <dir>] [--dev-web <dir>]
+  agy-pulse [serve] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--brain-dir <dir>] [--codex-dir <dir>] [--dev-web <dir>]
   agy-pulse hook <EventName> [--url http://127.0.0.1:4318]
   agy-pulse install-hooks [--hooks-file ~/.gemini/config/hooks.json] [--url http://127.0.0.1:4318]
   agy-pulse uninstall-hooks [--hooks-file ~/.gemini/config/hooks.json]
