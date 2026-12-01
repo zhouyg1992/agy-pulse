@@ -42,13 +42,13 @@
 curl -fsSL https://raw.githubusercontent.com/zhouyg1992/agy-pulse/main/install.sh | sh
 ```
 
-安装完成后运行即可查看实时看板：
+安装完成后推荐以后台守护进程方式启动并自动打开浏览器：
 
 ```bash
-agy-pulse serve
+agy-pulse start --open
 ```
 
-浏览器打开 `http://127.0.0.1:4318`。
+访问 `http://127.0.0.1:4318`（PID 与运行日志保存在 `~/.local/state/agy-pulse/`，也可以用 `agy-pulse serve -d` 后台启动，或直接 `agy-pulse serve` 在前台运行）。
 
 **常用安装脚本参数：**
 
@@ -81,7 +81,12 @@ go build -o agy-pulse ./cmd/agy-pulse
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `agy-pulse [serve]` | 启动内置 HTTP/SSE 看板服务（默认监听 `127.0.0.1:4318`，`--source all`） |
+| `agy-pulse start [--open]` | 以后台守护进程启动看板（`--open` 自动打开浏览器，支持所有 `serve` 参数） |
+| `agy-pulse stop` | 停止后台守护进程并清理 PID 文件 |
+| `agy-pulse restart` | 重启后台守护进程 |
+| `agy-pulse status` | 查看运行状态、PID、访问地址、监听来源与日志路径 |
+| `agy-pulse logs [-n 50]` | 查看后台日志最后 `N` 行（默认 `~/.local/state/agy-pulse/agy-pulse.log`） |
+| `agy-pulse [serve] [-d]` | 启动内置 HTTP/SSE 看板服务（前台运行；加 `-d`/`--daemon` 转后台） |
 | `--source all\|agy\|codex` | 指定监听来源：全部、仅 Antigravity 或仅 Codex |
 | `--addr 127.0.0.1:4318` | 自定义 HTTP 监听地址 |
 | `--brain-dir <dirs>` | 自定义逗号分隔的 AGY brain 根目录 |

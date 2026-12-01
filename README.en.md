@@ -42,11 +42,13 @@ Downloads the prebuilt binary for your OS/architecture from GitHub Releases with
 curl -fsSL https://raw.githubusercontent.com/zhouyg1992/agy-pulse/main/install.sh | sh
 ```
 
-Start the dashboard and open `http://127.0.0.1:4318`:
+Start the dashboard as a background daemon and open `http://127.0.0.1:4318`:
 
 ```bash
-agy-pulse serve
+agy-pulse start --open
 ```
+
+PID metadata and logs are stored in `~/.local/state/agy-pulse/` (you can also pass `-d` / `--daemon` to `agy-pulse serve`, or run `agy-pulse serve` in the foreground).
 
 **Installer flags & environment variables:**
 
@@ -79,7 +81,12 @@ go build -o agy-pulse ./cmd/agy-pulse
 
 | Command / Flag | Description |
 | :--- | :--- |
-| `agy-pulse [serve]` | Start the sidecar HTTP/SSE dashboard (`127.0.0.1:4318`, `--source all`) |
+| `agy-pulse start [--open]` | Start as a background daemon (`--open` launches your browser; accepts all `serve` flags) |
+| `agy-pulse stop` | Stop the running background daemon |
+| `agy-pulse restart` | Restart the background daemon |
+| `agy-pulse status` | Show daemon running status, PID, URL, source, and log path |
+| `agy-pulse logs [-n 50]` | Print the last `N` lines from `~/.local/state/agy-pulse/agy-pulse.log` |
+| `agy-pulse [serve] [-d]` | Start the sidecar HTTP/SSE server (`127.0.0.1:4318`; pass `-d`/`--daemon` for background) |
 | `--source all\|agy\|codex` | Filter session discovery: all providers, Antigravity only, or Codex only |
 | `--addr 127.0.0.1:4318` | Custom HTTP listen address |
 | `--brain-dir <dirs>` | Comma-separated custom AGY brain root directories |

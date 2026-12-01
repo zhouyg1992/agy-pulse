@@ -245,7 +245,8 @@ case ":${PATH:-}:" in
 esac
 log ""
 log "Quick commands:"
-log "  $BIN_DIR/$BIN_NAME serve                # watch AGY & Codex sessions at http://127.0.0.1:4318"
-log "  $BIN_DIR/$BIN_NAME serve --source codex # watch Codex sessions only"
-log "  $BIN_DIR/$BIN_NAME install-hooks        # optional: millisecond AGY lifecycle hooks"
+log "  $BIN_DIR/$BIN_NAME start --open          # run in background & open http://127.0.0.1:4318"
+log "  $BIN_DIR/$BIN_NAME status                # check background daemon status & PID"
+log "  $BIN_DIR/$BIN_NAME stop                  # stop background daemon"
+log "  $BIN_DIR/$BIN_NAME serve                 # run in foreground (add -d for daemon)"
 log "docs: https://github.com/${REPO}#readme"

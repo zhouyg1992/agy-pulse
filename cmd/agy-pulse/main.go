@@ -20,7 +20,7 @@ import (
 	"github.com/zhouyg1992/agy-pulse/web"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 const defaultAddr = "127.0.0.1:4318"
 const defaultURL = "http://" + defaultAddr
@@ -47,6 +47,16 @@ func main() {
 	switch sub {
 	case "serve":
 		os.Exit(runServe(os.Args[2:]))
+	case "start":
+		os.Exit(runStart(os.Args[2:]))
+	case "stop":
+		os.Exit(runStop(os.Args[2:]))
+	case "restart":
+		os.Exit(runRestart(os.Args[2:]))
+	case "status":
+		os.Exit(runStatus(os.Args[2:]))
+	case "logs":
+		os.Exit(runLogs(os.Args[2:]))
 	case "hook":
 		os.Exit(runHook(os.Args[2:]))
 	case "install-hooks":
@@ -69,9 +79,28 @@ func runServe(args []string) int {
 	codexDirsFlag := fsFlags.String("codex-dir", "", "Comma-separated Codex session directories to watch (defaults to ~/.codex/sessions)")
 	sourceFlag := fsFlags.String("source", "all", "Session sources to watch: all, agy, or codex")
 	devWeb := fsFlags.String("dev-web", "", "Serve web assets from local directory instead of embedded FS")
+	var daemon bool
+	fsFlags.BoolVar(&daemon, "d", false, "Run in background daemon mode")
+	fsFlags.BoolVar(&daemon, "daemon", false, "Run in background daemon mode")
 	if err := fsFlags.Parse(args); err != nil {
 		return 2
 	}
+
+	if daemon {
+		forwarded := []string{"--addr", *addr, "--source", *sourceFlag}
+		if strings.TrimSpace(*brainDirsFlag) != "" {
+			forwarded = append(forwarded, "--brain-dir", *brainDirsFlag)
+		}
+		if strings.TrimSpace(*codexDirsFlag) != "" {
+			forwarded = append(forwarded, "--codex-dir", *codexDirsFlag)
+		}
+		if strings.TrimSpace(*devWeb) != "" {
+			forwarded = append(forwarded, "--dev-web", *devWeb)
+		}
+		return runStart(forwarded)
+	}
+
+	defer removePIDFileIfMatches(pidFilePath(), os.Getpid())
 
 	srcMode := strings.ToLower(strings.TrimSpace(*sourceFlag))
 	if srcMode == "" {
@@ -244,7 +273,9 @@ func printUsage() {
 	fmt.Print(`AGY Pulse — Real-time sidecar telemetry dashboard for agy & Codex CLI
 
 Usage:
-  agy-pulse [serve] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--brain-dir <dir>] [--codex-dir <dir>] [--dev-web <dir>]
+  agy-pulse start [--open] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--brain-dir <dir>] [--codex-dir <dir>]
+  agy-pulse stop | restart | status | logs [-n 50]
+  agy-pulse [serve] [-d|--daemon] [--addr 127.0.0.1:4318] [--source all|agy|codex] [--brain-dir <dir>] [--codex-dir <dir>] [--dev-web <dir>]
   agy-pulse hook <EventName> [--url http://127.0.0.1:4318]
   agy-pulse install-hooks [--hooks-file ~/.gemini/config/hooks.json] [--url http://127.0.0.1:4318]
   agy-pulse uninstall-hooks [--hooks-file ~/.gemini/config/hooks.json]
