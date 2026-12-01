@@ -1,5 +1,14 @@
 // AGY Pulse — Client-side SSE telemetry, Canvas 2D topology & inspector
 
+const savedProviderFilter = (() => {
+  try {
+    const v = localStorage.getItem("agy-pulse.provider") || "all";
+    return v === "agy" || v === "codex" ? v : "all";
+  } catch {
+    return "all";
+  }
+})();
+
 const savedTheme = (() => {
   try {
     return localStorage.getItem("agy-pulse.theme") === "light" ? "light" : "dark";
@@ -18,6 +27,9 @@ const state = {
   autoFollow: true,
   autoScroll: true,
   filter: "all",
+  providerFilter: savedProviderFilter,
+  lastAutoSwitchAt: 0,
+  lastActiveEventAt: 0,
   liveState: "idle",
   modelName: "—",
   simulating: false,
@@ -32,6 +44,9 @@ const state = {
 const dom = {
   livePill: document.getElementById("live-pill"),
   livePillText: document.getElementById("live-pill-text"),
+  agentSwitch: document.getElementById("agent-switch"),
+  dotAgy: document.getElementById("dot-agy"),
+  dotCodex: document.getElementById("dot-codex"),
   sessionSelect: document.getElementById("session-select"),
   followBtn: document.getElementById("follow-btn"),
   modelBadgeText: document.getElementById("model-badge-text"),
@@ -162,15 +177,55 @@ const SATELLITES = [
 
 function classifyTool(name) {
   const n = (name || "").toLowerCase();
-  if (n.includes("file") || n.includes("dir") || n.includes("grep") || n.includes("find")) return "FS";
-  if (n.includes("command") || n.includes("task") || n.includes("shell") || n.includes("exec")) return "SHELL";
-  if (n.includes("web") || n.includes("search") || n.includes("browser") || n.includes("url")) return "WEB";
-  if (n.includes("subagent") || n.includes("message") || n.includes("swarm")) return "SUBAGENT";
+  if (
+    n.includes("write_stdin") ||
+    n.includes("exec_command") ||
+    n.includes("command") ||
+    n.includes("task") ||
+    n.includes("shell") ||
+    n.includes("exec") ||
+    n.includes("bash") ||
+    n.includes("terminal")
+  ) {
+    return "SHELL";
+  }
+  if (
+    n.includes("apply_patch") ||
+    n.includes("patch") ||
+    n.includes("file") ||
+    n.includes("dir") ||
+    n.includes("grep") ||
+    n.includes("find") ||
+    n.includes("read") ||
+    n.includes("write") ||
+    n.includes("edit") ||
+    n.includes("view") ||
+    n.includes("list")
+  ) {
+    return "FS";
+  }
+  if (n.includes("web") || n.includes("search") || n.includes("browser") || n.includes("url") || n.includes("fetch")) {
+    return "WEB";
+  }
+  if (
+    n.includes("subagent") ||
+    n.includes("spawn_agent") ||
+    n.includes("send_input") ||
+    n.includes("wait_agent") ||
+    n.includes("close_agent") ||
+    n.includes("message") ||
+    n.includes("swarm") ||
+    n.includes("agent")
+  ) {
+    return "SUBAGENT";
+  }
   return "MCP";
 }
 
 function getLayout(w, h) {
   const axisY = h * 0.41;
+  const sess = currentSession();
+  const isCodex = sess && sess.provider === "codex";
   const user = {
     x: w * 0.11,
     y: axisY,
@@ -182,8 +237,8 @@ function getLayout(w, h) {
     x: w * 0.38,
     y: axisY,
     r: Math.min(40, w * 0.054, h * 0.12),
-    label: "AGY CORE",
-    sub: "Orchestrator",
+    label: isCodex ? "CODEX CORE" : "AGY CORE",
+    sub: isCodex ? "Runtime" : "Orchestrator",
   };
   const llm = {
     x: w * 0.76,
@@ -1155,8 +1210,10 @@ requestAnimationFrame(renderFrame);
 function triggerStepAnimation(step) {
   const now = performance.now();
   if (step.kind === "user_input") {
+    const sess = currentSession();
+    const isCodex = step.provider === "codex" || (sess && sess.provider === "codex");
     state.llmThinkingUntil = now + 1800;
-    state.lastActivityText = "Prompt sent to AGY orchestrator";
+    state.lastActivityText = isCodex ? "Prompt sent to Codex" : "Prompt sent to AGY orchestrator";
     spawnParticleBurst("user", "agy", COLORS.cyan, 1, 0, 0.028, 2.4);
     setTimeout(() => {
       spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
@@ -1259,23 +1316,38 @@ function renderHeader() {
   dom.hooksDot.className = state.hooksInstalled ? "mini-dot is-on" : "mini-dot";
   dom.hooksBadgeText.textContent = state.hooksInstalled ? "Hooks + Transcript" : "Transcript Mode";
 
-  // Rebuild session dropdown preserving selection
+  // Live indicator dots on Agent Switcher
+  const agyLive = state.sessions.some((s) => sessionProvider(s) === "agy" && s.liveState !== "idle");
+  const codexLive = state.sessions.some((s) => sessionProvider(s) === "codex" && s.liveState !== "idle");
+  if (dom.dotAgy) dom.dotAgy.classList.toggle("is-live", agyLive);
+  if (dom.dotCodex) dom.dotCodex.classList.toggle("is-live", codexLive);
+
+  // Rebuild session dropdown preserving selection (filtered by providerFilter)
+  const visible = filteredSessions();
   const prevVal = state.activeSessionId;
   dom.sessionSelect.textContent = "";
-  if (state.sessions.length === 0) {
+  if (visible.length === 0) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "No sessions discovered yet";
+    opt.textContent =
+      state.providerFilter === "codex"
+        ? "No Codex sessions discovered yet"
+        : state.providerFilter === "agy"
+          ? "No AGY sessions discovered yet"
+          : "No sessions discovered yet";
     dom.sessionSelect.appendChild(opt);
   } else {
-    for (const s of state.sessions) {
+    for (const s of visible) {
       const opt = document.createElement("option");
       opt.value = s.id;
+      const srcTag = s.provider === "codex" ? "[CODEX] " : "[AGY] ";
       const prefix = s.liveState !== "idle" ? `[${s.liveState.toUpperCase()}] ` : "";
-      opt.textContent = `${prefix}${s.title || s.id.slice(0, 8)} (${s.stepCount})`;
+      opt.textContent = `${srcTag}${prefix}${s.title || s.id.slice(0, 8)} (${s.stepCount})`;
       dom.sessionSelect.appendChild(opt);
     }
-    dom.sessionSelect.value = prevVal;
+    if (visible.some((s) => s.id === prevVal)) {
+      dom.sessionSelect.value = prevVal;
+    }
   }
 }
 
@@ -1564,10 +1636,16 @@ function connectSSE() {
     const snap = env.data || {};
     state.hooksInstalled = Boolean(snap.hooksInstalled);
     state.sessions = snap.sessions || [];
-    if (snap.activeSession && !state.simulating) {
+    if (state.simulating) return;
+    if (snap.activeSession && matchesProviderFilter(sessionProvider(snap.activeSession.summary))) {
       applySessionDetail(snap.activeSession);
     } else {
-      renderAll();
+      const matching = filteredSessions();
+      if (matching.length > 0) {
+        selectSession(matching[0].id);
+      } else {
+        renderAll();
+      }
     }
   });
 
@@ -1578,11 +1656,13 @@ function connectSSE() {
     upsertSessionSummary(summary);
     if (state.simulating) return;
 
-    if (state.autoFollow && summary.liveState !== "idle" && summary.id !== state.activeSessionId) {
+    if (summary.liveState !== "idle" && canAutoSwitch(summary.id, sessionProvider(summary))) {
+      state.lastAutoSwitchAt = performance.now();
       selectSession(summary.id);
       return;
     }
     if (summary.id === state.activeSessionId) {
+      state.lastActiveEventAt = performance.now();
       state.liveState = summary.liveState || "idle";
       if (summary.model) state.modelName = summary.model;
       if (summary.lastActivity) state.lastActivityText = summary.lastActivity;
@@ -1595,12 +1675,16 @@ function connectSSE() {
     const env = JSON.parse(e.data);
     const step = env.data;
     if (!step || state.simulating) return;
-    if (state.autoFollow && step.conversationId !== state.activeSessionId) {
+    const stepSess = state.sessions.find((s) => s.id === step.conversationId);
+    const stepProv = step.provider || sessionProvider(stepSess);
+    if (canAutoSwitch(step.conversationId, stepProv)) {
+      state.lastAutoSwitchAt = performance.now();
       selectSession(step.conversationId);
       return;
     }
     if (step.conversationId !== state.activeSessionId) return;
 
+    state.lastActiveEventAt = performance.now();
     state.steps.push(step);
     triggerStepAnimation(step);
     renderWaterfall();
@@ -1613,6 +1697,7 @@ function connectSSE() {
     if (!hook || state.simulating) return;
     if (hook.conversationId !== state.activeSessionId) return;
 
+    state.lastActiveEventAt = performance.now();
     state.hooks.push(hook);
     triggerHookAnimation(hook);
     renderTimeline();
@@ -1629,6 +1714,8 @@ function connectSSE() {
   });
 }
 
+let selectSeq = 0;
+
 function applySessionDetail(detail) {
   state.activeSessionId = detail.summary.id;
   state.liveState = detail.summary.liveState || "idle";
@@ -1637,16 +1724,19 @@ function applySessionDetail(detail) {
   state.hooks = detail.hooks || [];
   state.telemetry = detail.telemetry || detail.summary.telemetry || null;
   state.lastActivityText = detail.summary.lastActivity || "Synced session history";
+  state.lastActiveEventAt = performance.now();
   renderAll();
 }
 
 async function selectSession(id) {
   stopReplayAndSim();
   if (!id) return;
+  const reqSeq = ++selectSeq;
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
-    if (!res.ok) return;
+    if (!res.ok || reqSeq !== selectSeq) return;
     const detail = await res.json();
+    if (reqSeq !== selectSeq) return;
     applySessionDetail(detail);
   } catch (err) {
     console.error("Failed to fetch session:", err);
@@ -1875,14 +1965,91 @@ function runSimulation() {
 // ---------------------------------------------------------------------------
 // Controls & Helpers
 // ---------------------------------------------------------------------------
+function sessionProvider(s) {
+  return s && s.provider === "codex" ? "codex" : "agy";
+}
+
+function matchesProviderFilter(provider) {
+  return state.providerFilter === "all" || (provider || "agy") === state.providerFilter;
+}
+
+function filteredSessions() {
+  return state.sessions.filter((s) => matchesProviderFilter(sessionProvider(s)));
+}
+
+function setAutoFollow(enabled) {
+  state.autoFollow = Boolean(enabled);
+  dom.followBtn.classList.toggle("is-active", state.autoFollow);
+  dom.followBtn.setAttribute("aria-pressed", String(state.autoFollow));
+}
+
+function canAutoSwitch(targetId, targetProvider) {
+  if (!state.autoFollow || !targetId || targetId === state.activeSessionId) return false;
+  if (!matchesProviderFilter(targetProvider)) return false;
+  const now = performance.now();
+  if (state.liveState !== "idle" && now - state.lastActiveEventAt < 5000) return false;
+  return now - state.lastAutoSwitchAt >= 2000;
+}
+
+function applyProviderFilter(next, switchIfNeeded = true) {
+  const valid = next === "agy" || next === "codex" ? next : "all";
+  state.providerFilter = valid;
+  try {
+    localStorage.setItem("agy-pulse.provider", valid);
+  } catch {
+    // ignore storage errors
+  }
+
+  document.querySelectorAll(".agent-chip").forEach((btn) => {
+    const active = btn.dataset.provider === valid;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+
+  if (switchIfNeeded) {
+    const cur = currentSession();
+    const curMatches = cur && matchesProviderFilter(sessionProvider(cur));
+    if (!curMatches) {
+      const matching = filteredSessions();
+      if (matching.length > 0) {
+        selectSession(matching[0].id);
+        return;
+      }
+      stopReplayAndSim();
+      state.activeSessionId = "";
+      state.liveState = "idle";
+      state.modelName = "—";
+      state.steps = [];
+      state.hooks = [];
+      state.telemetry = null;
+      state.lastActivityText =
+        valid === "codex"
+          ? "No Codex sessions discovered yet"
+          : valid === "agy"
+            ? "No AGY sessions discovered yet"
+            : "No sessions discovered yet";
+      renderAll();
+      return;
+    }
+  }
+  renderHeader();
+}
+
+document.querySelectorAll(".agent-chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    applyProviderFilter(btn.dataset.provider, true);
+  });
+});
+
+applyProviderFilter(state.providerFilter, false);
+
 dom.sessionSelect.addEventListener("change", (e) => {
+  setAutoFollow(false);
   selectSession(e.target.value);
 });
 
 dom.followBtn.addEventListener("click", () => {
-  state.autoFollow = !state.autoFollow;
-  dom.followBtn.classList.toggle("is-active", state.autoFollow);
-  dom.followBtn.setAttribute("aria-pressed", String(state.autoFollow));
+  setAutoFollow(!state.autoFollow);
 });
 
 dom.autoscrollBtn.addEventListener("click", () => {

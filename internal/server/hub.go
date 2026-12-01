@@ -104,6 +104,11 @@ func (h *Hub) IngestSteps(steps []model.StepEvent, pendingTools int, isInitial b
 			st.steps = st.steps[len(st.steps)-maxStepsPerSession:]
 		}
 		st.summary.StepCount++
+		if step.Provider != "" {
+			st.summary.Provider = step.Provider
+		} else if st.summary.Provider == "" {
+			st.summary.Provider = "agy"
+		}
 		if step.CreatedAt != "" {
 			st.summary.UpdatedAt = step.CreatedAt
 		}
@@ -118,7 +123,11 @@ func (h *Hub) IngestSteps(steps []model.StepEvent, pendingTools int, isInitial b
 				}
 			}
 			st.summary.LiveState = "thinking"
-			st.summary.LastActivity = "Prompt sent to AGY"
+			if st.summary.Provider == "codex" {
+				st.summary.LastActivity = "Prompt sent to Codex"
+			} else {
+				st.summary.LastActivity = "Prompt sent to AGY"
+			}
 		case "llm_turn":
 			st.summary.LLMRounds++
 			st.summary.TotalInputTokens += step.InputTokens

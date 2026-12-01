@@ -22,6 +22,16 @@
             <span id="live-pill-text">IDLE</span>
           </span>
 
+          <div class="agent-switch" id="agent-switch" role="radiogroup" aria-label="Filter agent source">
+            <button class="agent-chip is-active" type="button" data-provider="all" aria-checked="true">All</button>
+            <button class="agent-chip" type="button" data-provider="agy" aria-checked="false">
+              <span class="agent-live-dot" id="dot-agy"></span>AGY
+            </button>
+            <button class="agent-chip" type="button" data-provider="codex" aria-checked="false">
+              <span class="agent-live-dot" id="dot-codex"></span>Codex
+            </button>
+          </div>
+
           <div class="session-picker-wrap">
             <label for="session-select" class="sr-only">Active Session</label>
             <select id="session-select" class="session-select" title="Select conversation session"></select>

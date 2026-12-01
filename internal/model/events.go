@@ -7,12 +7,13 @@ type ToolCall struct {
 	Summary string         `json:"summary,omitempty"`
 }
 
-// StepEvent represents a normalized step parsed from transcript.jsonl.
+// StepEvent represents a normalized step parsed from transcript.jsonl or Codex rollout JSONL.
 type StepEvent struct {
 	ConversationID  string     `json:"conversationId"`
 	StepIndex       int        `json:"stepIndex"`
 	Source          string     `json:"source"`
-	Kind            string     `json:"kind"` // user_input, llm_turn, tool_result, other
+	Provider        string     `json:"provider,omitempty"` // agy, codex
+	Kind            string     `json:"kind"`               // user_input, llm_turn, tool_result, other
 	RawType         string     `json:"rawType"`
 	Status          string     `json:"status"`
 	CreatedAt       string     `json:"createdAt"`
@@ -67,6 +68,7 @@ type TelemetryEvent struct {
 type SessionSummary struct {
 	ID                   string          `json:"id"`
 	Title                string          `json:"title"`
+	Provider             string          `json:"provider,omitempty"` // agy, codex
 	Model                string          `json:"model,omitempty"`
 	UpdatedAt            string          `json:"updatedAt"`
 	StepCount            int             `json:"stepCount"`
