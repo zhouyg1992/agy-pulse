@@ -101,7 +101,7 @@ const THEME_PALETTES = {
     coral: "#f43f5e",
     border: "#253047",
     borderIdle: "#33415c",
-    grid: "rgba(35, 43, 62, 0.35)",
+    grid: "rgba(35, 43, 62, 0.16)",
     dashIdle: "#2f3c57",
     nodeBg: "#121826",
     chassisBg: "rgba(12, 16, 26, 0.90)",
@@ -126,7 +126,7 @@ const THEME_PALETTES = {
     coral: "#e11d48",
     border: "#cbd5e1",
     borderIdle: "#94a3b8",
-    grid: "rgba(148, 163, 184, 0.24)",
+    grid: "rgba(148, 163, 184, 0.12)",
     dashIdle: "#94a3b8",
     nodeBg: "#ffffff",
     chassisBg: "rgba(255, 255, 255, 0.92)",
@@ -252,7 +252,7 @@ function getLayout(w, h) {
     sub: shortModel(state.modelName),
   };
 
-  const dockY = h * 0.85;
+  const dockY = h * 0.81;
   const dockStartX = w * 0.13;
   const dockEndX = w * 0.63;
   const slotW = Math.min(76, Math.max(52, w * 0.095));
@@ -273,7 +273,23 @@ function getLayout(w, h) {
     toolMap[slot.key] = slot;
   }
 
-  return { user, agy, llm, toolDock, toolMap };
+  const agyBottomY = agy.y + agy.r + 4;
+  const dockTopY = dockY - slotH * 0.5 - 2;
+  const toolBusY = Math.round(agyBottomY + (dockTopY - agyBottomY) * 0.50);
+  const toolCornerR =
+    toolDock.length > 0
+      ? Math.max(
+          0,
+          Math.min(
+            7,
+            Math.abs(agy.x - toolDock[0].x) * 0.35,
+            Math.abs(toolBusY - agyBottomY) * 0.4,
+            Math.abs(dockTopY - toolBusY) * 0.4
+          )
+        )
+      : 0;
+
+  return { user, agy, llm, toolDock, toolMap, toolBusY, toolCornerR };
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +453,105 @@ function resolveAnchorPort(layout, key, role) {
   return layout[key] || null;
 }
 
+function buildPolylineConduit(waypoints, cornerRadii = []) {
+  const start = { x: waypoints[0].x, y: waypoints[0].y };
+  const end = { x: waypoints[waypoints.length - 1].x, y: waypoints[waypoints.length - 1].y };
+  const segments = [];
+  let cursor = { x: start.x, y: start.y };
+
+  for (let i = 1; i <= waypoints.length - 2; i++) {
+    const prev = waypoints[i - 1];
+    const curr = waypoints[i];
+    const next = waypoints[i + 1];
+    const dx1 = curr.x - prev.x;
+    const dy1 = curr.y - prev.y;
+    const len1 = Math.hypot(dx1, dy1);
+    const dx2 = next.x - curr.x;
+    const dy2 = next.y - curr.y;
+    const len2 = Math.hypot(dx2, dy2);
+    if (len1 < 0.01 || len2 < 0.01) continue;
+
+    const uIn = { x: dx1 / len1, y: dy1 / len1 };
+    const uOut = { x: dx2 / len2, y: dy2 / len2 };
+    const r = Math.min(cornerRadii[i] || 0, len1 * 0.45, len2 * 0.45);
+
+    if (r > 0.5 && Math.abs(uIn.x * uOut.x + uIn.y * uOut.y) < 0.01) {
+      const entry = { x: curr.x - uIn.x * r, y: curr.y - uIn.y * r };
+      const exit = { x: curr.x + uOut.x * r, y: curr.y + uOut.y * r };
+      const cx = entry.x + uOut.x * r;
+      const cy = entry.y + uOut.y * r;
+      const startAngle = Math.atan2(entry.y - cy, entry.x - cx);
+      const rawEnd = Math.atan2(exit.y - cy, exit.x - cx);
+      let dAngle = rawEnd - startAngle;
+      while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+      while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+      const endAngle = startAngle + dAngle;
+      const ccw = dAngle < 0;
+
+      const preLen = Math.hypot(entry.x - cursor.x, entry.y - cursor.y);
+      if (preLen > 0.01) {
+        segments.push({
+          kind: "line",
+          x0: cursor.x,
+          y0: cursor.y,
+          x1: entry.x,
+          y1: entry.y,
+          startLen: 0,
+          len: preLen,
+        });
+      }
+      segments.push({
+        kind: "arc",
+        cx,
+        cy,
+        r,
+        startAngle,
+        dAngle,
+        endAngle,
+        ccw,
+        startLen: 0,
+        len: r * Math.abs(dAngle),
+      });
+      cursor = exit;
+    } else {
+      const segLen = Math.hypot(curr.x - cursor.x, curr.y - cursor.y);
+      if (segLen > 0.01) {
+        segments.push({
+          kind: "line",
+          x0: cursor.x,
+          y0: cursor.y,
+          x1: curr.x,
+          y1: curr.y,
+          startLen: 0,
+          len: segLen,
+        });
+      }
+      cursor = { x: curr.x, y: curr.y };
+    }
+  }
+
+  const tailLen = Math.hypot(end.x - cursor.x, end.y - cursor.y);
+  if (tailLen > 0.01) {
+    segments.push({
+      kind: "line",
+      x0: cursor.x,
+      y0: cursor.y,
+      x1: end.x,
+      y1: end.y,
+      startLen: 0,
+      len: tailLen,
+    });
+  }
+
+  let totalLen = 0;
+  for (let i = 0; i < segments.length; i++) {
+    segments[i].startLen = totalLen;
+    totalLen += segments[i].len;
+  }
+
+  return { kind: "polyline", start, end, segments, totalLen };
+}
+
 function getConduitCurve(layout, fromKey, toKey) {
   if ((fromKey === "user" && toKey === "agy") || (fromKey === "agy" && toKey === "user")) {
     const pFrom = fromKey === "user" ? resolveAnchorPort(layout, "user") : resolveAnchorPort(layout, "agy", "to-user");
@@ -453,8 +568,24 @@ function getConduitCurve(layout, fromKey, toKey) {
     const pAgy = resolveAnchorPort(layout, "agy", "to-tool");
     const pTool = resolveAnchorPort(layout, toolKey);
     if (!pTool) return null;
-    const baseBend = (pTool.x - layout.agy.x) * -0.1;
-    return fromKey === "agy" ? edgeCurve(pAgy, pTool, baseBend) : edgeCurve(pTool, pAgy, -baseBend);
+    if (Math.abs(pTool.x - pAgy.x) < 1) {
+      return buildPolylineConduit(fromKey === "agy" ? [pAgy, pTool] : [pTool, pAgy]);
+    }
+    const firstSlot = layout.toolDock[0];
+    const lastSlot = layout.toolDock[layout.toolDock.length - 1];
+    const slotKey = toolKey.slice(5);
+    const isOuter = (firstSlot && firstSlot.key === slotKey) || (lastSlot && lastSlot.key === slotKey);
+    const shoulderR = isOuter ? layout.toolCornerR : 0;
+    if (fromKey === "agy") {
+      return buildPolylineConduit(
+        [pAgy, { x: pAgy.x, y: layout.toolBusY }, { x: pTool.x, y: layout.toolBusY }, pTool],
+        [0, 0, shoulderR, 0]
+      );
+    }
+    return buildPolylineConduit(
+      [pTool, { x: pTool.x, y: layout.toolBusY }, { x: pAgy.x, y: layout.toolBusY }, pAgy],
+      [0, shoulderR, 0, 0]
+    );
   }
   const from = layout[fromKey];
   const to = layout[toKey];
@@ -468,6 +599,94 @@ function evalBezier(c, t) {
     x: u * u * c.x0 + 2 * u * t * c.cx + t * t * c.x1,
     y: u * u * c.y0 + 2 * u * t * c.cy + t * t * c.y1,
   };
+}
+
+function evalSegmentAt(seg, localDist) {
+  const u = seg.len > 0 ? Math.max(0, Math.min(1, localDist / seg.len)) : 0;
+  if (seg.kind === "line") {
+    return {
+      x: seg.x0 + (seg.x1 - seg.x0) * u,
+      y: seg.y0 + (seg.y1 - seg.y0) * u,
+    };
+  }
+  const a = seg.startAngle + seg.dAngle * u;
+  return {
+    x: seg.cx + Math.cos(a) * seg.r,
+    y: seg.cy + Math.sin(a) * seg.r,
+  };
+}
+
+function evalConduit(c, t) {
+  if (!c || c.kind !== "polyline") return evalBezier(c, t);
+  if (c.totalLen <= 0 || c.segments.length === 0) return { x: c.start.x, y: c.start.y };
+  const clampedT = Math.max(0, Math.min(1, t));
+  const dist = clampedT * c.totalLen;
+  for (let i = 0; i < c.segments.length; i++) {
+    const seg = c.segments[i];
+    if (dist <= seg.startLen + seg.len || i === c.segments.length - 1) {
+      return evalSegmentAt(seg, dist - seg.startLen);
+    }
+  }
+  return { x: c.end.x, y: c.end.y };
+}
+
+function sliceConduitPoints(c, tStart, tEnd, arcSubdivs = 6) {
+  if (!c || c.kind !== "polyline") {
+    const segs = 14;
+    const pts = [];
+    for (let sIdx = 0; sIdx <= segs; sIdx++) {
+      const s = tStart + ((tEnd - tStart) * sIdx) / segs;
+      pts.push(evalBezier(c, s));
+    }
+    return pts;
+  }
+  const d0 = Math.max(0, tStart) * c.totalLen;
+  const d1 = Math.min(1, tEnd) * c.totalLen;
+  if (d1 <= d0 || c.totalLen <= 0) {
+    return [evalConduit(c, Math.max(0, Math.min(1, tEnd)))];
+  }
+  const pts = [];
+  const pushPoint = (pt) => {
+    if (pts.length === 0 || Math.hypot(pt.x - pts[pts.length - 1].x, pt.y - pts[pts.length - 1].y) > 0.01) {
+      pts.push(pt);
+    }
+  };
+  for (let i = 0; i < c.segments.length; i++) {
+    const seg = c.segments[i];
+    const segStart = seg.startLen;
+    const segEnd = seg.startLen + seg.len;
+    if (segEnd < d0 || segStart > d1) continue;
+    const a = Math.max(d0, segStart) - segStart;
+    const b = Math.min(d1, segEnd) - segStart;
+    if (b < a) continue;
+    if (seg.kind === "line") {
+      pushPoint(evalSegmentAt(seg, a));
+      pushPoint(evalSegmentAt(seg, b));
+    } else {
+      for (let k = 0; k <= arcSubdivs; k++) {
+        pushPoint(evalSegmentAt(seg, a + ((b - a) * k) / arcSubdivs));
+      }
+    }
+  }
+  return pts;
+}
+
+function traceConduitPath(ctx, c) {
+  ctx.beginPath();
+  if (c.kind === "polyline") {
+    ctx.moveTo(c.start.x, c.start.y);
+    for (let i = 0; i < c.segments.length; i++) {
+      const seg = c.segments[i];
+      if (seg.kind === "line") {
+        ctx.lineTo(seg.x1, seg.y1);
+      } else {
+        ctx.arc(seg.cx, seg.cy, seg.r, seg.startAngle, seg.endAngle, seg.ccw);
+      }
+    }
+    return;
+  }
+  ctx.moveTo(c.x0, c.y0);
+  ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
 }
 
 function evalBezierTangent(c, t) {
@@ -551,36 +770,89 @@ const resizeObserver = new ResizeObserver(resizeCanvas);
 resizeObserver.observe(dom.canvasStage);
 resizeCanvas();
 
-function drawConduit(ctx, c, activeGlow = 0, color = COLORS.border, isSecondary = false) {
+function drawConduit(ctx, c, activeGlow = 0, color = COLORS.border, isSecondary = false, drawBase = true) {
   if (!c) return;
   ctx.save();
   ctx.lineCap = "round";
+  ctx.lineJoin = "round";
 
   const baseAlpha = isSecondary
     ? COLORS.isLight ? 0.26 : 0.18
     : COLORS.isLight ? 0.45 : 0.45;
   const baseWidth = isSecondary ? 1.0 : 1.2;
 
-  ctx.beginPath();
-  ctx.moveTo(c.x0, c.y0);
-  ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
-  ctx.strokeStyle = hexAlpha(COLORS.borderIdle, baseAlpha);
-  ctx.lineWidth = baseWidth;
-  ctx.stroke();
+  if (drawBase) {
+    traceConduitPath(ctx, c);
+    ctx.strokeStyle = hexAlpha(COLORS.borderIdle, baseAlpha);
+    ctx.lineWidth = baseWidth;
+    ctx.stroke();
+  }
 
   if (activeGlow > 0.04) {
-    ctx.beginPath();
-    ctx.moveTo(c.x0, c.y0);
-    ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
+    traceConduitPath(ctx, c);
     ctx.strokeStyle = hexAlpha(color, 0.14 * activeGlow);
     ctx.lineWidth = 4;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(c.x0, c.y0);
-    ctx.quadraticCurveTo(c.cx, c.cy, c.x1, c.y1);
+    traceConduitPath(ctx, c);
     ctx.strokeStyle = hexAlpha(color, 0.45 + 0.50 * activeGlow);
     ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawToolBusBase(ctx, layout) {
+  const dock = layout.toolDock;
+  if (!dock || dock.length === 0) return;
+
+  const pAgy = resolveAnchorPort(layout, "agy", "to-tool");
+  const busY = layout.toolBusY;
+  const r = layout.toolCornerR || 0;
+  const first = dock[0];
+  const last = dock[dock.length - 1];
+  const pFirst = resolveAnchorPort(layout, `tool:${first.key}`);
+  const pLast = resolveAnchorPort(layout, `tool:${last.key}`);
+  if (!pAgy || !pFirst || !pLast) return;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = hexAlpha(COLORS.emerald, COLORS.isLight ? 0.32 : 0.26);
+  ctx.lineWidth = 1.0;
+
+  if (dock.length === 1) {
+    ctx.beginPath();
+    ctx.moveTo(pAgy.x, pAgy.y);
+    ctx.lineTo(pFirst.x, pFirst.y);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // Continuous outer U-frame (first drop -> rounded shoulder -> horizontal bus -> rounded shoulder -> last drop)
+  const outerFrame = buildPolylineConduit(
+    [pFirst, { x: first.x, y: busY }, { x: last.x, y: busY }, pLast],
+    [0, r, r, 0]
+  );
+  traceConduitPath(ctx, outerFrame);
+  ctx.stroke();
+
+  // Central vertical trunk from AGY CORE down to the horizontal bus
+  ctx.beginPath();
+  ctx.moveTo(pAgy.x, pAgy.y);
+  ctx.lineTo(pAgy.x, busY);
+  ctx.stroke();
+
+  // Interior vertical drop legs
+  for (let i = 1; i <= dock.length - 2; i++) {
+    const slot = dock[i];
+    const pSlot = resolveAnchorPort(layout, `tool:${slot.key}`);
+    if (!pSlot) continue;
+    ctx.beginPath();
+    ctx.moveTo(slot.x, busY);
+    ctx.lineTo(pSlot.x, pSlot.y);
     ctx.stroke();
   }
 
@@ -735,12 +1007,14 @@ function drawToolDock(ctx, layout, now) {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Tiny monospace header tag
-  ctx.textAlign = "left";
+  // Tiny monospace header tag centered directly beneath the dock
+  const dockCenterX = (first.x + last.x) * 0.5;
+  const dockLabelY = Math.min(canvasH - 12, dockY + first.h * 0.5 + 25);
+  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = "600 8.5px 'JetBrains Mono', monospace";
   ctx.fillStyle = hexAlpha(COLORS.muted, 0.72);
-  ctx.fillText("TOOL EXECUTION DOCK", railLeft, dockY - first.h * 0.5 - 12);
+  ctx.fillText("TOOL EXECUTION DOCK", dockCenterX, dockLabelY);
 
   for (let i = 0; i < dock.length; i++) {
     const slot = dock[i];
@@ -767,7 +1041,7 @@ function drawToolDock(ctx, layout, now) {
     // Top-center port pin dot
     ctx.beginPath();
     ctx.arc(slot.x, y0, 2.0, 0, Math.PI * 2);
-    ctx.fillStyle = isLit ? COLORS.sparkCore : hexAlpha(COLORS.borderIdle, 0.7);
+    ctx.fillStyle = isLit ? COLORS.sparkCore : hexAlpha(COLORS.emerald, COLORS.isLight ? 0.45 : 0.38);
     ctx.fill();
 
     // Status LED inside blade left
@@ -789,7 +1063,7 @@ function drawToolDock(ctx, layout, now) {
       const disp = rawName.length > 14 ? rawName.slice(0, 13) + "…" : rawName;
       ctx.font = "500 8.5px 'JetBrains Mono', monospace";
       ctx.fillStyle = hexAlpha(COLORS.emeraldText, 0.88);
-      ctx.fillText(disp, slot.x, slot.y + slot.h * 0.5 + 11);
+      ctx.fillText(disp, slot.x, slot.y + slot.h * 0.5 + 10);
     }
   }
   ctx.restore();
@@ -1071,15 +1345,18 @@ function renderFrame(now) {
     false
   );
 
-  // Secondary whisper-thin Single Conduits from AGY directly to each Tool Execution Dock slot
+  // Orthogonal Tool Bus base skeleton + active conduit overlays
+  drawToolBusBase(ctx, layout);
   for (let i = 0; i < layout.toolDock.length; i++) {
     const slot = layout.toolDock[i];
     const edgeId = `agy-tool:${slot.key}`;
     const activeInfo = state.activeTools.get(slot.key);
     const isSlotLit = Boolean(activeInfo && activeInfo.expiresAt > now);
     const glow = Math.max(isSlotLit ? 0.68 : 0, edgeGlow[edgeId] || 0);
-    const col = edgeGlow[edgeId] ? edgeColor[edgeId] : COLORS.emerald;
-    drawConduit(ctx, getConduitCurve(layout, "agy", `tool:${slot.key}`), glow, col, true);
+    if (glow > 0.04) {
+      const col = edgeGlow[edgeId] ? edgeColor[edgeId] : COLORS.emerald;
+      drawConduit(ctx, getConduitCurve(layout, "agy", `tool:${slot.key}`), glow, col, true, false);
+    }
   }
 
   // Arrival ripples (circular on anchors, pill-shaped on dock slots)
@@ -1140,47 +1417,43 @@ function renderFrame(now) {
 
     const tStart = Math.max(0, pt.t - 0.14);
     const tEnd = Math.min(1, pt.t);
-    const headPos = evalBezier(pt.curve, tEnd);
+    const headPos = evalConduit(pt.curve, tEnd);
 
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
     if (tEnd - tStart > 0.004) {
-      const segs = 14;
-      const tailPos = evalBezier(pt.curve, tStart);
-      const pts = [];
-      for (let sIdx = 0; sIdx <= segs; sIdx++) {
-        const s = tStart + ((tEnd - tStart) * sIdx) / segs;
-        pts.push(evalBezier(pt.curve, s));
+      const pts = sliceConduitPoints(pt.curve, tStart, tEnd);
+      const tailPos = pts[0];
+      if (pts.length >= 2 && Math.hypot(headPos.x - tailPos.x, headPos.y - tailPos.y) >= 0.5) {
+        // Slim glowing sheath
+        const sheathGrad = ctx.createLinearGradient(tailPos.x, tailPos.y, headPos.x, headPos.y);
+        sheathGrad.addColorStop(0, hexAlpha(pt.color, 0));
+        sheathGrad.addColorStop(1, hexAlpha(pt.color, COLORS.isLight ? 0.18 : 0.24));
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+        ctx.strokeStyle = sheathGrad;
+        ctx.lineWidth = 3.8;
+        ctx.stroke();
+
+        // Razor-sharp optical laser core
+        const coreGrad = ctx.createLinearGradient(tailPos.x, tailPos.y, headPos.x, headPos.y);
+        coreGrad.addColorStop(0, hexAlpha(pt.color, 0));
+        coreGrad.addColorStop(0.7, hexAlpha(pt.color, 0.92));
+        coreGrad.addColorStop(1, COLORS.sparkCore);
+        ctx.save();
+        ctx.shadowColor = pt.color;
+        ctx.shadowBlur = COLORS.isLight ? 3 : 6;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+        ctx.strokeStyle = coreGrad;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
       }
-
-      // Slim glowing sheath
-      const sheathGrad = ctx.createLinearGradient(tailPos.x, tailPos.y, headPos.x, headPos.y);
-      sheathGrad.addColorStop(0, hexAlpha(pt.color, 0));
-      sheathGrad.addColorStop(1, hexAlpha(pt.color, COLORS.isLight ? 0.18 : 0.24));
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
-      ctx.strokeStyle = sheathGrad;
-      ctx.lineWidth = 3.8;
-      ctx.stroke();
-
-      // Razor-sharp optical laser core
-      const coreGrad = ctx.createLinearGradient(tailPos.x, tailPos.y, headPos.x, headPos.y);
-      coreGrad.addColorStop(0, hexAlpha(pt.color, 0));
-      coreGrad.addColorStop(0.7, hexAlpha(pt.color, 0.92));
-      coreGrad.addColorStop(1, COLORS.sparkCore);
-      ctx.save();
-      ctx.shadowColor = pt.color;
-      ctx.shadowBlur = COLORS.isLight ? 3 : 6;
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
-      ctx.strokeStyle = coreGrad;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      ctx.restore();
     }
 
     // Leading pinpoint photon
