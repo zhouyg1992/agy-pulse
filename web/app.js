@@ -17,6 +17,14 @@ const savedTheme = (() => {
   }
 })();
 
+const savedLLMStyle = (() => {
+  try {
+    return localStorage.getItem("agy-pulse.llmStyle") === "prism-sphere" ? "prism-sphere" : "point-cloud";
+  } catch {
+    return "point-cloud";
+  }
+})();
+
 const state = {
   sessions: [],
   activeSessionId: "",
@@ -37,6 +45,7 @@ const state = {
   activeTools: new Map(), // category -> { name, expiresAt }
   llmThinkingUntil: 0,
   theme: savedTheme,
+  llmStyle: savedLLMStyle,
   lastActivityText: "Waiting for live agy activity…",
 };
 
@@ -62,6 +71,7 @@ const dom = {
   themeBtnText: document.getElementById("theme-btn-text"),
   sseConnLabel: document.getElementById("sse-conn-label"),
   hudCaptionText: document.getElementById("hud-caption-text"),
+  llmStyleBar: document.getElementById("llm-style-bar"),
   kpiInput: document.getElementById("kpi-input"),
   kpiCache: document.getElementById("kpi-cache"),
   kpiOutput: document.getElementById("kpi-output"),
@@ -170,6 +180,29 @@ function applyTheme(theme) {
 }
 
 applyTheme(state.theme);
+
+function applyLLMStyle(style) {
+  const next = style === "prism-sphere" ? "prism-sphere" : "point-cloud";
+  state.llmStyle = next;
+
+  if (dom.llmStyleBar) {
+    const btns = dom.llmStyleBar.querySelectorAll("[data-llm-style]");
+    for (let i = 0; i < btns.length; i++) {
+      const btn = btns[i];
+      const active = btn.dataset.llmStyle === next;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", active ? "true" : "false");
+    }
+  }
+
+  try {
+    localStorage.setItem("agy-pulse.llmStyle", next);
+  } catch {
+    // ignore storage errors
+  }
+
+  clearPrismTrail();
+}
 
 const SATELLITES = [
   { key: "FS", label: "FS" },
@@ -296,10 +329,11 @@ function getLayout(w, h) {
 // LLM Engine Visual State & Precomputed Geometries (M1–M5)
 // ---------------------------------------------------------------------------
 const neuralState = {
-  activity: 0.1,
+  activity: 0.08,
+  thinkingRamp: 0,
   spinAngle: 0,
   counterAngle: 0,
-  spinSpeed: 0.004,
+  spinSpeed: 0.008,
   lastFrameMs: 0,
   lastConduitPulse: 0,
   impactPower: 0,
@@ -333,8 +367,6 @@ function getLiveCacheRatio() {
 
 function triggerNeuralSurge(power = 0.85) {
   const scaled = power > 1 ? Math.min(1, power / 14) : power;
-  neuralState.activity = Math.max(neuralState.activity, 0.92);
-  neuralState.spinSpeed = Math.max(neuralState.spinSpeed, 0.085);
   neuralState.impactPower = Math.max(neuralState.impactPower, Math.max(0.55, scaled));
   neuralState.impactPhase = 0;
 }
@@ -406,6 +438,73 @@ const pointCloudNet = (() => {
 
   return pts;
 })();
+
+// Precomputed 1,400-point Fibonacci Sphere for Prism Sphere style
+const prismSphereNet = (() => {
+  const count = 1400;
+  const pts = [];
+  for (let i = 0; i < count; i++) {
+    const y = 1 - ((i + 0.5) / count) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const t = i * 2.39996;
+    const x = Math.cos(t) * r;
+    const z = Math.sin(t) * r;
+    pts.push({
+      x,
+      y,
+      z,
+      theta: Math.atan2(z, x),
+      seed: (i * 0.6180339) % 1,
+      band: i % 2 === 0 ? 1 : -1,
+    });
+  }
+  return pts;
+})();
+
+const prismTrail = {
+  canvas: null,
+  ctx: null,
+  size: 0,
+  dpr: 0,
+  phase: 0,
+  spinY: 0,
+  spinSpeed: 0.55,
+  waveSpeed: 1.2,
+  lastTheme: "",
+};
+
+function clearPrismTrail() {
+  if (!prismTrail.ctx) return;
+  const tctx = prismTrail.ctx;
+  tctx.save();
+  tctx.globalCompositeOperation = "source-over";
+  tctx.globalAlpha = 1;
+  tctx.clearRect(0, 0, prismTrail.size, prismTrail.size);
+  tctx.restore();
+}
+
+function ensurePrismTrailBuffer(boxSize) {
+  if (!prismTrail.canvas) {
+    prismTrail.canvas = document.createElement("canvas");
+    prismTrail.ctx = prismTrail.canvas.getContext("2d");
+  }
+  const currentDpr = dpr || 1;
+  if (prismTrail.size !== boxSize || prismTrail.dpr !== currentDpr) {
+    prismTrail.size = boxSize;
+    prismTrail.dpr = currentDpr;
+    prismTrail.canvas.width = Math.max(1, Math.floor(boxSize * currentDpr));
+    prismTrail.canvas.height = Math.max(1, Math.floor(boxSize * currentDpr));
+    prismTrail.ctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+    prismTrail.lastTheme = state.theme;
+    clearPrismTrail();
+  } else if (prismTrail.lastTheme !== state.theme) {
+    prismTrail.lastTheme = state.theme;
+    clearPrismTrail();
+  }
+  return prismTrail.ctx;
+}
+
+applyLLMStyle(state.llmStyle);
 
 function edgeCurve(from, to, bend = 0) {
   const mx = (from.x + to.x) * 0.5;
@@ -1073,12 +1172,22 @@ function stepLLMKinetics(now, isThinking) {
   const dtMs = neuralState.lastFrameMs > 0 ? Math.min(50, Math.max(1, now - neuralState.lastFrameMs)) : 16.6;
   neuralState.lastFrameMs = now;
   const dtScale = dtMs / 16.667;
+  const dtSec = dtMs / 1000;
 
-  const targetActivity = isThinking ? 1.0 : 0.1;
-  neuralState.activity += (targetActivity - neuralState.activity) * (isThinking ? 0.16 : 0.045);
+  if (isThinking) {
+    neuralState.thinkingRamp = Math.min(1, neuralState.thinkingRamp + dtSec / 1.1);
+  } else {
+    neuralState.thinkingRamp = Math.max(0, neuralState.thinkingRamp - dtSec / 1.6);
+  }
 
-  const targetSpin = isThinking ? 0.125 : 0.008;
-  neuralState.spinSpeed += (targetSpin - neuralState.spinSpeed) * (isThinking ? 0.14 : 0.035);
+  const accelCurve = Math.pow(neuralState.thinkingRamp, 1.85);
+  const damp = Math.min(1, 0.16 * dtScale);
+
+  const targetActivity = 0.08 + 0.92 * accelCurve;
+  neuralState.activity += (targetActivity - neuralState.activity) * damp;
+
+  const targetSpin = 0.012 + 0.138 * accelCurve;
+  neuralState.spinSpeed += (targetSpin - neuralState.spinSpeed) * damp;
   neuralState.spinAngle += neuralState.spinSpeed * dtScale;
   neuralState.counterAngle += neuralState.spinSpeed * 1.15 * dtScale;
 
@@ -1272,9 +1381,115 @@ function drawLLMPointCloud(ctx, llmNode, now, isThinking) {
   ctx.restore();
 }
 
+function drawLLMPrismSphere(ctx, llmNode, now, isThinking, dtScale) {
+  const phase = now * 0.001;
+  const u = neuralState.thinkingRamp;
+  const speedCurve = Math.pow(u, 1.85);
+  const bloom = u * u * (3 - 2 * u);
+  const act = neuralState.activity;
+  const cyanThreshold = getLiveCacheRatio() * 0.45;
+
+  const sphereR = llmNode.r * 1.42;
+  const boxSize = Math.ceil(sphereR * 4.0);
+  const half = boxSize * 0.5;
+  const tctx = ensurePrismTrailBuffer(boxSize);
+
+  const dtSec = (dtScale * 16.667) / 1000;
+  const targetSpinSpeed = 0.55 + speedCurve * 4.65;
+  const targetWaveSpeed = 1.2 + speedCurve * 2.6;
+  const speedDamp = Math.min(1, 0.18 * dtScale);
+  prismTrail.spinSpeed += (targetSpinSpeed - prismTrail.spinSpeed) * speedDamp;
+  prismTrail.waveSpeed += (targetWaveSpeed - prismTrail.waveSpeed) * speedDamp;
+  prismTrail.spinY += dtSec * prismTrail.spinSpeed;
+  prismTrail.phase += dtSec * prismTrail.waveSpeed;
+
+  const t = prismTrail.phase;
+  const a = prismTrail.spinY + drag3D.rotY;
+  const b = 0.32 + Math.sin(t * 0.45) * (0.10 + 0.12 * bloom) + drag3D.rotX;
+  const ca = Math.cos(a);
+  const sa = Math.sin(a);
+  const cb = Math.cos(b);
+  const sb = Math.sin(b);
+
+  // Fade previous frame trails transparently without painting an opaque background box
+  tctx.save();
+  const fadeAlpha = 0.34 - bloom * 0.12;
+  tctx.globalCompositeOperation = "destination-out";
+  tctx.globalAlpha = 1;
+  tctx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha})`;
+  tctx.fillRect(0, 0, boxSize, boxSize);
+
+  tctx.globalCompositeOperation = COLORS.isLight ? "source-over" : "screen";
+  const baseScale = 1.02 + bloom * 0.18;
+  const breathAmp = 0.045 + 0.085 * bloom;
+  const rippleAmp = 0.025 + 0.115 * bloom + neuralState.impactPower * 0.04;
+  const radiusScale = Math.max(0.65, Math.min(1.0, sphereR / 85));
+
+  for (let i = 0; i < prismSphereNet.length; i++) {
+    const p = prismSphereNet[i];
+    const globalBreath = 1 + breathAmp * Math.sin(t * 1.05 + p.y * 1.35);
+    const ripple = rippleAmp * Math.sin(p.y * 3.2 - t * 1.55) * Math.cos(p.theta * 2.0 + t * 0.85);
+    const shellSplit = bloom * p.band * 0.085 * (0.5 + 0.5 * Math.sin(t * 1.25 + p.y * 1.8));
+    const br = baseScale * (globalBreath + ripple + shellSplit);
+
+    const x = p.x * br;
+    const y = p.y * br;
+    const z = p.z * br;
+
+    const X = x * ca + z * sa;
+    let Z = -x * sa + z * ca;
+    const Y = y * cb - Z * sb;
+    Z = y * sb + Z * cb;
+
+    const k = 1 / (1 - Z * 0.28);
+    const depth = Math.min(Math.max((Z + 1) / 2, 0), 1);
+    let w = 0.5 + 0.5 * Math.sin(p.y * 4.5 - t * 1.8 + p.x * 1.5);
+    w *= w;
+
+    const alpha = Math.min(1, (0.16 + 0.80 * depth) * (0.28 + 0.72 * w) * (0.68 + 0.32 * bloom));
+    if (alpha < 0.02) continue;
+
+    const isCyan = p.seed < cyanThreshold;
+    let col = isCyan ? COLORS.cyan : COLORS.amber;
+    if (w > 0.76 && bloom > 0.12) {
+      col = COLORS.sparkCore;
+    } else if (w > 0.46 && !isCyan) {
+      col = COLORS.amberHot;
+    }
+
+    const dotR = (0.85 + 1.65 * w) * k * 0.5 * radiusScale * (0.94 + 0.16 * bloom);
+
+    tctx.globalAlpha = alpha;
+    tctx.fillStyle = col;
+    tctx.beginPath();
+    tctx.arc(half + X * k * sphereR, half + Y * k * sphereR, dotR, 0, Math.PI * 2);
+    tctx.fill();
+  }
+  tctx.restore();
+
+  ctx.save();
+  const auraGrad = ctx.createRadialGradient(llmNode.x, llmNode.y, sphereR * 0.12, llmNode.x, llmNode.y, sphereR * 1.65);
+  auraGrad.addColorStop(0, hexAlpha(COLORS.amberHot, 0.09 + 0.18 * act));
+  auraGrad.addColorStop(0.45, hexAlpha(COLORS.amber, 0.06 + 0.13 * act));
+  auraGrad.addColorStop(0.75, hexAlpha(COLORS.cyan, 0.03 + 0.06 * act));
+  auraGrad.addColorStop(1, hexAlpha(COLORS.amber, 0));
+  ctx.fillStyle = auraGrad;
+  ctx.beginPath();
+  ctx.arc(llmNode.x, llmNode.y, sphereR * 1.65, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.drawImage(prismTrail.canvas, llmNode.x - half, llmNode.y - half, boxSize, boxSize);
+  drawLLMLabel(ctx, llmNode, phase, isThinking, "above", sphereR * 1.28 + 18);
+  ctx.restore();
+}
+
 function drawLLMEngine(ctx, llmNode, now, isThinking) {
-  stepLLMKinetics(now, isThinking);
-  drawLLMPointCloud(ctx, llmNode, now, isThinking);
+  const dtScale = stepLLMKinetics(now, isThinking);
+  if (state.llmStyle === "prism-sphere") {
+    drawLLMPrismSphere(ctx, llmNode, now, isThinking, dtScale);
+  } else {
+    drawLLMPointCloud(ctx, llmNode, now, isThinking);
+  }
 }
 
 function renderFrame(now) {
@@ -2468,6 +2683,14 @@ dom.simulateBtn.addEventListener("click", runSimulation);
 if (dom.themeBtn) {
   dom.themeBtn.addEventListener("click", () => {
     applyTheme(state.theme === "light" ? "dark" : "light");
+  });
+}
+if (dom.llmStyleBar) {
+  dom.llmStyleBar.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-llm-style]");
+    if (btn) {
+      applyLLMStyle(btn.dataset.llmStyle);
+    }
   });
 }
 
