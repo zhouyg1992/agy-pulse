@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zhouyg1992/agy-pulse/internal/model"
+	"github.com/zhouyg1992/agy-pulse/web"
 )
 
 func TestServerSSEAndEndpoints(t *testing.T) {
@@ -214,5 +216,29 @@ func TestServerAuthTokenEnforcement(t *testing.T) {
 	logoutResp.Body.Close()
 	if logoutResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on logout, got %d", logoutResp.StatusCode)
+	}
+}
+
+func TestEmbeddedStaticAssets(t *testing.T) {
+	hub := NewHub(false)
+	ts := httptest.NewServer(NewHandler(hub, web.Assets))
+	defer ts.Close()
+
+	for _, path := range []string{"/", "/styles.css", "/app.js", "/audio.js"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			t.Fatalf("read %s: %v", path, readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: expected 200, got %d", path, resp.StatusCode)
+		}
+		if len(body) == 0 {
+			t.Fatalf("GET %s: expected non-empty body", path)
+		}
 	}
 }
