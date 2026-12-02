@@ -67,15 +67,77 @@
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polygon points="5 3 19 12 5 21 5 3"></polygon>
               </svg>
-              <span>Replay Session</span>
+              <span>Replay</span>
             </button>
             <button id="simulate-btn" class="action-btn action-btn-accent" type="button" title="Run an interactive multi-turn agentic loop simulation">
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
               </svg>
-              <span>Simulate Loop</span>
+              <span>Simulate</span>
             </button>
-            <button id="theme-btn" class="action-btn" type="button" title="Toggle light / dark theme" aria-label="Toggle theme">
+            <div class="audio-control" id="audio-control">
+              <button
+                id="audio-btn"
+                class="action-btn audio-toggle-btn"
+                type="button"
+                aria-pressed="false"
+                aria-label="Toggle synthesized audio effects"
+                title="Audio FX: Muted (click to enable)"
+              >
+                <svg id="audio-icon-off" class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <line x1="22" y1="9" x2="16" y2="15"></line>
+                  <line x1="16" y1="9" x2="22" y2="15"></line>
+                </svg>
+                <svg id="audio-icon-on" class="icon-sm is-hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+              </button>
+              <button
+                id="audio-menu-btn"
+                class="action-btn audio-menu-btn"
+                type="button"
+                aria-haspopup="true"
+                aria-expanded="false"
+                aria-controls="audio-popover"
+                aria-label="Audio settings"
+                title="Audio settings"
+              >
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+
+              <div id="audio-popover" class="audio-popover is-hidden" role="dialog" aria-label="Audio settings">
+                <div class="audio-popover-head">
+                  <span class="audio-popover-title">AUDIO FX</span>
+                  <span id="audio-status-tag" class="audio-status-tag">Muted · Telemetry</span>
+                </div>
+                <div class="audio-preset-group" role="radiogroup" aria-label="Audio preset">
+                  <button class="audio-preset-chip is-active" type="button" data-audio-preset="telemetry" aria-checked="true">
+                    Telemetry
+                  </button>
+                  <button class="audio-preset-chip" type="button" data-audio-preset="ambient" aria-checked="false">
+                    Ambient
+                  </button>
+                  <button class="audio-preset-chip" type="button" data-audio-preset="notify" aria-checked="false">
+                    Notify
+                  </button>
+                </div>
+                <div class="audio-vol-row">
+                  <label for="audio-volume" class="audio-vol-label">Volume</label>
+                  <input id="audio-volume" class="audio-vol-slider" type="range" min="0" max="100" step="1" value="55" />
+                  <span id="audio-volume-val" class="audio-vol-val tabular">55%</span>
+                </div>
+                <div class="audio-popover-foot">
+                  <button id="audio-test-btn" class="action-btn audio-test-btn" type="button">Test Sound</button>
+                  <span class="audio-hint">Background tabs play Done &amp; Error only</span>
+                </div>
+              </div>
+            </div>
+            <button id="theme-btn" class="action-btn icon-only-btn" type="button" title="Switch to light theme" aria-label="Switch to light theme">
               <svg id="theme-icon-sun" class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4"></circle>
                 <line x1="12" y1="2" x2="12" y2="4"></line>
@@ -90,8 +152,54 @@
               <svg id="theme-icon-moon" class="icon-sm is-hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
               </svg>
-              <span id="theme-btn-text">Light</span>
             </button>
+            <div class="more-control" id="more-control">
+              <button
+                id="more-menu-btn"
+                class="action-btn icon-only-btn more-menu-btn"
+                type="button"
+                aria-haspopup="true"
+                aria-expanded="false"
+                aria-controls="more-popover"
+                aria-label="More actions &amp; status"
+                title="More actions &amp; status"
+              >
+                <svg class="icon-sm" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.75"></circle>
+                  <circle cx="12" cy="12" r="1.75"></circle>
+                  <circle cx="19" cy="12" r="1.75"></circle>
+                </svg>
+              </button>
+              <div id="more-popover" class="more-popover is-hidden" role="dialog" aria-label="More actions and status">
+                <div class="more-actions-section">
+                  <button id="more-replay-btn" class="more-action-item" type="button">
+                    <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                    </svg>
+                    <span>Replay Session</span>
+                  </button>
+                  <button id="more-simulate-btn" class="more-action-item more-action-accent" type="button">
+                    <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
+                    </svg>
+                    <span id="more-simulate-text">Simulate Loop</span>
+                  </button>
+                </div>
+                <div class="more-meta-section">
+                  <div class="more-meta-row">
+                    <span class="more-meta-label">Model</span>
+                    <span id="more-model-text" class="more-meta-value tabular">—</span>
+                  </div>
+                  <div class="more-meta-row">
+                    <span class="more-meta-label">Source</span>
+                    <span class="more-meta-value">
+                      <span id="more-hooks-dot" class="mini-dot"></span>
+                      <span id="more-hooks-text">Transcript Mode</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </header>

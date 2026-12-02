@@ -1,4 +1,7 @@
 // AGY Pulse — Client-side SSE telemetry, Canvas 2D topology & inspector
+import { createPulseAudio } from "./audio.js";
+
+const audio = createPulseAudio();
 
 const savedProviderFilter = (() => {
   try {
@@ -65,10 +68,28 @@ const dom = {
   hooksBadgeText: document.getElementById("hooks-badge-text"),
   replayBtn: document.getElementById("replay-btn"),
   simulateBtn: document.getElementById("simulate-btn"),
+  audioControl: document.getElementById("audio-control"),
+  audioBtn: document.getElementById("audio-btn"),
+  audioIconOff: document.getElementById("audio-icon-off"),
+  audioIconOn: document.getElementById("audio-icon-on"),
+  audioMenuBtn: document.getElementById("audio-menu-btn"),
+  audioPopover: document.getElementById("audio-popover"),
+  audioStatusTag: document.getElementById("audio-status-tag"),
+  audioVolume: document.getElementById("audio-volume"),
+  audioVolumeVal: document.getElementById("audio-volume-val"),
+  audioTestBtn: document.getElementById("audio-test-btn"),
   themeBtn: document.getElementById("theme-btn"),
   themeIconSun: document.getElementById("theme-icon-sun"),
   themeIconMoon: document.getElementById("theme-icon-moon"),
-  themeBtnText: document.getElementById("theme-btn-text"),
+  moreControl: document.getElementById("more-control"),
+  moreMenuBtn: document.getElementById("more-menu-btn"),
+  morePopover: document.getElementById("more-popover"),
+  moreReplayBtn: document.getElementById("more-replay-btn"),
+  moreSimulateBtn: document.getElementById("more-simulate-btn"),
+  moreSimulateText: document.getElementById("more-simulate-text"),
+  moreModelText: document.getElementById("more-model-text"),
+  moreHooksDot: document.getElementById("more-hooks-dot"),
+  moreHooksText: document.getElementById("more-hooks-text"),
   sseConnLabel: document.getElementById("sse-conn-label"),
   hudCaptionText: document.getElementById("hud-caption-text"),
   llmStyleBar: document.getElementById("llm-style-bar"),
@@ -164,12 +185,16 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = next;
   Object.assign(COLORS, THEME_PALETTES[next]);
 
-  if (dom.themeIconSun && dom.themeIconMoon && dom.themeBtnText) {
+  if (dom.themeIconSun && dom.themeIconMoon) {
     const isLight = next === "light";
-    // Show Moon icon + "Dark" when currently in Light mode; show Sun icon + "Light" when in Dark mode
+    // Show Moon icon when currently in Light mode; show Sun icon when in Dark mode
     dom.themeIconSun.classList.toggle("is-hidden", isLight);
     dom.themeIconMoon.classList.toggle("is-hidden", !isLight);
-    dom.themeBtnText.textContent = isLight ? "Dark" : "Light";
+    if (dom.themeBtn) {
+      const label = isLight ? "Switch to dark theme" : "Switch to light theme";
+      dom.themeBtn.title = label;
+      dom.themeBtn.setAttribute("aria-label", label);
+    }
   }
 
   try {
@@ -798,7 +823,7 @@ function evalBezierTangent(c, t) {
   return { tx, ty, nx: -ty, ny: tx };
 }
 
-function spawnParticleBurst(fromKey, toKey, color, count = 1, _bend = 0, speed = 0.028, size = 2.4) {
+function spawnParticleBurst(fromKey, toKey, color, count = 1, _bend = 0, speed = 0.028, size = 2.4, opts = null) {
   const layout = getLayout(canvasW, canvasH);
   const curve = getConduitCurve(layout, fromKey, toKey);
   if (!curve) return;
@@ -820,6 +845,7 @@ function spawnParticleBurst(fromKey, toKey, color, count = 1, _bend = 0, speed =
       color,
       size: Math.min(2.6, Math.max(1.8, size * 0.78)),
       targetKey: toKey,
+      audioCue: i === 0 && opts && opts.audioCue ? opts.audioCue : null,
     });
   }
 }
@@ -1529,7 +1555,7 @@ function renderFrame(now) {
     const hasEarlyThinking = particles.some((pt) => pt.dirKey === "agy->llm" && pt.t < 0.6);
     if (!hasEarlyThinking) {
       neuralState.lastConduitPulse = now;
-      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.2);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.2, { audioCue: null });
     }
   }
 
@@ -1620,6 +1646,15 @@ function renderFrame(now) {
     pt.t += pt.speed;
     if (pt.t > 1) {
       spawnRipple(pt.targetKey, pt.color);
+      if (pt.audioCue) {
+        if (pt.audioCue.kind === "llm_impact") {
+          audio.playLlmImpact({ soft: Boolean(pt.audioCue.soft) });
+        } else if (pt.audioCue.kind === "tool_dispatch") {
+          audio.playToolDispatch(pt.audioCue.category);
+        } else if (pt.audioCue.kind === "turn_complete") {
+          audio.playTurnComplete();
+        }
+      }
       if (pt.targetKey === "llm") {
         neuralState.impactPower = 1.0;
         neuralState.impactPhase = 0;
@@ -1691,6 +1726,7 @@ function renderFrame(now) {
   drawAgyRouter(ctx, layout.agy, COLORS.cyan, state.liveState !== "idle", state.liveState !== "idle" ? phase : 0);
   drawLLMEngine(ctx, layout.llm, now, isThinking);
   drawToolDock(ctx, layout, now);
+  audio.updateThinkingAmbient(neuralState.thinkingRamp, isThinking);
 
   requestAnimationFrame(renderFrame);
 }
@@ -1706,18 +1742,24 @@ function triggerStepAnimation(step) {
     const isCodex = step.provider === "codex" || (sess && sess.provider === "codex");
     state.llmThinkingUntil = now + 1800;
     state.lastActivityText = isCodex ? "Prompt sent to Codex" : "Prompt sent to AGY orchestrator";
+    audio.playUserSend();
     spawnParticleBurst("user", "agy", COLORS.cyan, 1, 0, 0.028, 2.4);
     setTimeout(() => {
-      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4, {
+        audioCue: { kind: "llm_impact" },
+      });
     }, 220);
   } else if (step.kind === "llm_turn") {
     state.llmThinkingUntil = now + 1500;
     triggerNeuralSurge(0.95);
     const outCount = Math.max(1, Math.round((step.outputTokens || 100) / 140));
     const hasCache = (step.cacheReadTokens || 0) > 0;
+    const totalContextIn = (step.inputTokens || 0) + (step.cacheReadTokens || 0);
+    const cacheRatio = totalContextIn > 0 ? (step.cacheReadTokens || 0) / totalContextIn : 0;
     state.lastActivityText = hasCache
       ? `LLM response (${formatCompact(step.cacheReadTokens)} cached, ${formatCompact(step.outputTokens)} out)`
       : `LLM response (${formatCompact(step.outputTokens)} out)`;
+    audio.playLlmTurn({ hasCache, cacheRatio, outputTokens: step.outputTokens || 0 });
     spawnParticleBurst("llm", "agy", hasCache ? COLORS.cyan : COLORS.amber, outCount, 0, 0.028, 2.5);
 
     if (step.toolCalls && step.toolCalls.length > 0) {
@@ -1725,13 +1767,17 @@ function triggerStepAnimation(step) {
         const cat = classifyTool(tc.name);
         state.activeTools.set(cat, { name: tc.name, expiresAt: now + 2600 });
         setTimeout(() => {
-          spawnParticleBurst("agy", `tool:${cat}`, COLORS.emerald, 1, 0, 0.028, 2.4);
+          spawnParticleBurst("agy", `tool:${cat}`, COLORS.emerald, 1, 0, 0.028, 2.4, {
+            audioCue: { kind: "tool_dispatch", category: cat },
+          });
         }, 160 + idx * 120);
       });
       state.lastActivityText = `Dispatching ${step.toolCalls.map((t) => t.name).slice(0, 3).join(", ")}`;
     } else {
       setTimeout(() => {
-        spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4);
+        spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
+          audioCue: { kind: "turn_complete" },
+        });
       }, 250);
     }
   } else if (step.kind === "tool_result") {
@@ -1739,9 +1785,12 @@ function triggerStepAnimation(step) {
     const cat = classifyTool(step.matchedTool);
     state.activeTools.set(cat, { name: step.matchedTool || "tool", expiresAt: now + 1800 });
     state.lastActivityText = `Tool ${step.matchedTool || "result"} returned → feeding back to LLM`;
+    audio.playToolReturn({ category: cat, isError: false, durationMs: step.durationMs || 0 });
     spawnParticleBurst(`tool:${cat}`, "agy", COLORS.emerald, 1, 0, 0.028, 2.4);
     setTimeout(() => {
-      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4, {
+        audioCue: { kind: "llm_impact", soft: true },
+      });
     }, 220);
   }
   updateHudCaption();
@@ -1754,24 +1803,31 @@ function triggerHookAnimation(hook) {
       state.llmThinkingUntil = now + 4500;
       triggerNeuralSurge(0.95);
       state.lastActivityText = `Hook: invoking ${shortModel(hook.modelName || state.modelName)}…`;
-      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4, {
+        audioCue: { kind: "llm_impact" },
+      });
       break;
     case "PostToolUse": {
       const cat = classifyTool(hook.toolName);
       state.activeTools.set(cat, { name: hook.toolName || "tool", expiresAt: now + 2400 });
       state.lastActivityText = `Hook: ${hook.toolName || "tool"} completed`;
+      audio.playToolReturn({ category: cat, isError: Boolean(hook.error), durationMs: 0 });
       spawnParticleBurst(`tool:${cat}`, "agy", hook.error ? COLORS.coral : COLORS.emerald, 1, 0, 0.028, 2.4);
       break;
     }
     case "PostInvocation":
       state.llmThinkingUntil = now + 3500;
       state.lastActivityText = "Hook: feeding tool outputs back to LLM";
-      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
+      spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4, {
+        audioCue: { kind: "llm_impact", soft: true },
+      });
       break;
     case "Stop":
       state.llmThinkingUntil = 0;
       state.lastActivityText = `Turn finished (${hook.terminationReason || "IDLE"})`;
-      spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4);
+      spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
+        audioCue: { kind: "turn_complete" },
+      });
       break;
   }
   updateHudCaption();
@@ -1795,7 +1851,9 @@ function renderHeader() {
 
   const model = (sess && sess.model) || state.modelName || "—";
   state.modelName = model;
-  dom.modelBadgeText.textContent = shortModel(model);
+  const shortModelName = shortModel(model);
+  dom.modelBadgeText.textContent = shortModelName;
+  if (dom.moreModelText) dom.moreModelText.textContent = shortModelName;
 
   const tel = state.telemetry || (sess && sess.telemetry);
   if (tel && typeof tel.contextUsedPct === "number") {
@@ -1805,8 +1863,11 @@ function renderHeader() {
     dom.contextBadge.classList.add("is-hidden");
   }
 
+  const hooksText = state.hooksInstalled ? "Hooks + Transcript" : "Transcript Mode";
   dom.hooksDot.className = state.hooksInstalled ? "mini-dot is-on" : "mini-dot";
-  dom.hooksBadgeText.textContent = state.hooksInstalled ? "Hooks + Transcript" : "Transcript Mode";
+  dom.hooksBadgeText.textContent = hooksText;
+  if (dom.moreHooksDot) dom.moreHooksDot.className = state.hooksInstalled ? "mini-dot is-on" : "mini-dot";
+  if (dom.moreHooksText) dom.moreHooksText.textContent = hooksText;
 
   // Live indicator dots on Agent Switcher
   const agyLive = state.sessions.some((s) => sessionProvider(s) === "agy" && s.liveState !== "idle");
@@ -2367,6 +2428,13 @@ function upsertSessionSummary(summary) {
 // ---------------------------------------------------------------------------
 // Replay & Interactive Simulation
 // ---------------------------------------------------------------------------
+function setSimulatingUI(active) {
+  const topSpan = dom.simulateBtn ? dom.simulateBtn.querySelector("span") : null;
+  if (topSpan) topSpan.textContent = active ? "Stop Sim" : "Simulate";
+  if (dom.moreSimulateText) dom.moreSimulateText.textContent = active ? "Stop Simulation" : "Simulate Loop";
+  if (dom.moreSimulateBtn) dom.moreSimulateBtn.classList.toggle("is-active", active);
+}
+
 function stopReplayAndSim() {
   for (const tid of state.replayTimers) {
     clearTimeout(tid);
@@ -2374,7 +2442,7 @@ function stopReplayAndSim() {
   state.replayTimers = [];
   if (state.simulating) {
     state.simulating = false;
-    dom.simulateBtn.querySelector("span").textContent = "Simulate Loop";
+    setSimulatingUI(false);
   }
 }
 
@@ -2417,7 +2485,7 @@ function runSimulation() {
   }
   stopReplayAndSim();
   state.simulating = true;
-  dom.simulateBtn.querySelector("span").textContent = "Stop Sim";
+  setSimulatingUI(true);
 
   state.steps = [];
   state.hooks = [];
@@ -2568,7 +2636,7 @@ function runSimulation() {
 
   const endTid = setTimeout(() => {
     state.simulating = false;
-    dom.simulateBtn.querySelector("span").textContent = "Simulate Loop";
+    setSimulatingUI(false);
   }, 9600);
   state.replayTimers.push(endTid);
 }
@@ -2680,6 +2748,162 @@ document.querySelectorAll(".filter-tab").forEach((btn) => {
 
 dom.replayBtn.addEventListener("click", replayCurrentSession);
 dom.simulateBtn.addEventListener("click", runSimulation);
+
+// Audio Controls & Popover
+const AUDIO_PRESET_LABELS = {
+  telemetry: "Telemetry",
+  ambient: "Ambient",
+  notify: "Notify",
+};
+
+function renderAudioControls() {
+  const a = audio.getState();
+  const presetLabel = AUDIO_PRESET_LABELS[a.preset] || "Telemetry";
+  if (dom.audioBtn) {
+    dom.audioBtn.classList.toggle("is-active", a.enabled);
+    dom.audioBtn.setAttribute("aria-pressed", String(a.enabled));
+    const title = a.enabled ? `Audio FX: ${presetLabel} (click to mute)` : "Audio FX: Muted (click to enable)";
+    dom.audioBtn.title = title;
+    dom.audioBtn.setAttribute("aria-label", title);
+  }
+  if (dom.audioIconOff && dom.audioIconOn) {
+    dom.audioIconOff.classList.toggle("is-hidden", a.enabled);
+    dom.audioIconOn.classList.toggle("is-hidden", !a.enabled);
+  }
+  if (dom.audioStatusTag) {
+    dom.audioStatusTag.textContent = a.enabled ? `On · ${presetLabel}` : `Muted · ${presetLabel}`;
+    dom.audioStatusTag.classList.toggle("is-on", a.enabled);
+  }
+  if (dom.audioPopover) {
+    dom.audioPopover.querySelectorAll("[data-audio-preset]").forEach((btn) => {
+      const active = btn.dataset.audioPreset === a.preset;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+  }
+  const volPct = Math.round(a.volume * 100);
+  if (dom.audioVolume) dom.audioVolume.value = String(volPct);
+  if (dom.audioVolumeVal) dom.audioVolumeVal.textContent = `${volPct}%`;
+}
+
+function setMorePopoverOpen(open) {
+  if (!dom.morePopover || !dom.moreMenuBtn) return;
+  dom.morePopover.classList.toggle("is-hidden", !open);
+  dom.moreMenuBtn.classList.toggle("is-open", open);
+  dom.moreMenuBtn.setAttribute("aria-expanded", String(open));
+}
+
+function setAudioPopoverOpen(open) {
+  if (!dom.audioPopover || !dom.audioMenuBtn) return;
+  if (open) setMorePopoverOpen(false);
+  dom.audioPopover.classList.toggle("is-hidden", !open);
+  dom.audioMenuBtn.classList.toggle("is-open", open);
+  dom.audioMenuBtn.setAttribute("aria-expanded", String(open));
+}
+
+renderAudioControls();
+
+const unlockAudioOnGesture = () => {
+  if (audio.getState().enabled) {
+    audio.unlock();
+  }
+};
+window.addEventListener("pointerdown", unlockAudioOnGesture, { passive: true });
+window.addEventListener("keydown", unlockAudioOnGesture, { passive: true });
+document.addEventListener("visibilitychange", () => {
+  audio.setBackgrounded(document.hidden);
+});
+
+if (dom.audioBtn) {
+  dom.audioBtn.addEventListener("click", () => {
+    const next = !audio.getState().enabled;
+    audio.setEnabled(next, { playCue: true });
+    renderAudioControls();
+  });
+}
+
+if (dom.audioMenuBtn) {
+  dom.audioMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isClosed = dom.audioPopover && dom.audioPopover.classList.contains("is-hidden");
+    setAudioPopoverOpen(Boolean(isClosed));
+  });
+}
+
+if (dom.audioPopover) {
+  dom.audioPopover.addEventListener("click", (e) => {
+    const presetBtn = e.target.closest("[data-audio-preset]");
+    if (presetBtn) {
+      audio.setPreset(presetBtn.dataset.audioPreset);
+      renderAudioControls();
+      if (audio.getState().enabled) {
+        audio.playPreview();
+      }
+    }
+  });
+}
+
+if (dom.audioVolume) {
+  dom.audioVolume.addEventListener("input", (e) => {
+    const pct = Number(e.target.value);
+    audio.setVolume(pct / 100);
+    if (dom.audioVolumeVal) dom.audioVolumeVal.textContent = `${Math.round(pct)}%`;
+  });
+}
+
+if (dom.audioTestBtn) {
+  dom.audioTestBtn.addEventListener("click", () => {
+    audio.playPreview();
+  });
+}
+
+if (dom.moreMenuBtn) {
+  dom.moreMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isClosed = dom.morePopover && dom.morePopover.classList.contains("is-hidden");
+    if (isClosed) setAudioPopoverOpen(false);
+    setMorePopoverOpen(Boolean(isClosed));
+  });
+}
+
+if (dom.moreReplayBtn) {
+  dom.moreReplayBtn.addEventListener("click", () => {
+    setMorePopoverOpen(false);
+    replayCurrentSession();
+  });
+}
+
+if (dom.moreSimulateBtn) {
+  dom.moreSimulateBtn.addEventListener("click", () => {
+    setMorePopoverOpen(false);
+    runSimulation();
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (dom.audioPopover && !dom.audioPopover.classList.contains("is-hidden")) {
+    if (dom.audioControl && !dom.audioControl.contains(e.target)) {
+      setAudioPopoverOpen(false);
+    }
+  }
+  if (dom.morePopover && !dom.morePopover.classList.contains("is-hidden")) {
+    if (dom.moreControl && !dom.moreControl.contains(e.target)) {
+      setMorePopoverOpen(false);
+    }
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (dom.audioPopover && !dom.audioPopover.classList.contains("is-hidden")) {
+      setAudioPopoverOpen(false);
+    }
+    if (dom.morePopover && !dom.morePopover.classList.contains("is-hidden")) {
+      setMorePopoverOpen(false);
+    }
+  }
+});
+
 if (dom.themeBtn) {
   dom.themeBtn.addEventListener("click", () => {
     applyTheme(state.theme === "light" ? "dark" : "light");
@@ -2751,7 +2975,10 @@ const finishCanvasPointer = (e) => {
     state.llmThinkingUntil = now + 4500;
     state.lastActivityText = `Previewing ${shortModel(state.modelName)} thinking…`;
     triggerNeuralSurge(1.0);
-    spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4);
+    audio.playNeuralSurge();
+    spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.4, {
+      audioCue: { kind: "llm_impact", soft: true },
+    });
     updateHudCaption();
   }
 };
