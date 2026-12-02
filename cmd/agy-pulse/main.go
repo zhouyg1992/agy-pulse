@@ -21,7 +21,7 @@ import (
 	"github.com/zhouyg1992/agy-pulse/web"
 )
 
-var version = "0.3.1"
+var version = "0.4.0"
 
 const defaultAddr = "127.0.0.1:4318"
 const defaultURL = "http://" + defaultAddr
