@@ -72,7 +72,6 @@ const dom = {
   audioBtn: document.getElementById("audio-btn"),
   audioIconOff: document.getElementById("audio-icon-off"),
   audioIconOn: document.getElementById("audio-icon-on"),
-  audioBtnText: document.getElementById("audio-btn-text"),
   audioMenuBtn: document.getElementById("audio-menu-btn"),
   audioPopover: document.getElementById("audio-popover"),
   audioStatusTag: document.getElementById("audio-status-tag"),
@@ -82,7 +81,15 @@ const dom = {
   themeBtn: document.getElementById("theme-btn"),
   themeIconSun: document.getElementById("theme-icon-sun"),
   themeIconMoon: document.getElementById("theme-icon-moon"),
-  themeBtnText: document.getElementById("theme-btn-text"),
+  moreControl: document.getElementById("more-control"),
+  moreMenuBtn: document.getElementById("more-menu-btn"),
+  morePopover: document.getElementById("more-popover"),
+  moreReplayBtn: document.getElementById("more-replay-btn"),
+  moreSimulateBtn: document.getElementById("more-simulate-btn"),
+  moreSimulateText: document.getElementById("more-simulate-text"),
+  moreModelText: document.getElementById("more-model-text"),
+  moreHooksDot: document.getElementById("more-hooks-dot"),
+  moreHooksText: document.getElementById("more-hooks-text"),
   sseConnLabel: document.getElementById("sse-conn-label"),
   hudCaptionText: document.getElementById("hud-caption-text"),
   llmStyleBar: document.getElementById("llm-style-bar"),
@@ -178,12 +185,16 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = next;
   Object.assign(COLORS, THEME_PALETTES[next]);
 
-  if (dom.themeIconSun && dom.themeIconMoon && dom.themeBtnText) {
+  if (dom.themeIconSun && dom.themeIconMoon) {
     const isLight = next === "light";
-    // Show Moon icon + "Dark" when currently in Light mode; show Sun icon + "Light" when in Dark mode
+    // Show Moon icon when currently in Light mode; show Sun icon when in Dark mode
     dom.themeIconSun.classList.toggle("is-hidden", isLight);
     dom.themeIconMoon.classList.toggle("is-hidden", !isLight);
-    dom.themeBtnText.textContent = isLight ? "Dark" : "Light";
+    if (dom.themeBtn) {
+      const label = isLight ? "Switch to dark theme" : "Switch to light theme";
+      dom.themeBtn.title = label;
+      dom.themeBtn.setAttribute("aria-label", label);
+    }
   }
 
   try {
@@ -1840,7 +1851,9 @@ function renderHeader() {
 
   const model = (sess && sess.model) || state.modelName || "—";
   state.modelName = model;
-  dom.modelBadgeText.textContent = shortModel(model);
+  const shortModelName = shortModel(model);
+  dom.modelBadgeText.textContent = shortModelName;
+  if (dom.moreModelText) dom.moreModelText.textContent = shortModelName;
 
   const tel = state.telemetry || (sess && sess.telemetry);
   if (tel && typeof tel.contextUsedPct === "number") {
@@ -1850,8 +1863,11 @@ function renderHeader() {
     dom.contextBadge.classList.add("is-hidden");
   }
 
+  const hooksText = state.hooksInstalled ? "Hooks + Transcript" : "Transcript Mode";
   dom.hooksDot.className = state.hooksInstalled ? "mini-dot is-on" : "mini-dot";
-  dom.hooksBadgeText.textContent = state.hooksInstalled ? "Hooks + Transcript" : "Transcript Mode";
+  dom.hooksBadgeText.textContent = hooksText;
+  if (dom.moreHooksDot) dom.moreHooksDot.className = state.hooksInstalled ? "mini-dot is-on" : "mini-dot";
+  if (dom.moreHooksText) dom.moreHooksText.textContent = hooksText;
 
   // Live indicator dots on Agent Switcher
   const agyLive = state.sessions.some((s) => sessionProvider(s) === "agy" && s.liveState !== "idle");
@@ -2412,6 +2428,13 @@ function upsertSessionSummary(summary) {
 // ---------------------------------------------------------------------------
 // Replay & Interactive Simulation
 // ---------------------------------------------------------------------------
+function setSimulatingUI(active) {
+  const topSpan = dom.simulateBtn ? dom.simulateBtn.querySelector("span") : null;
+  if (topSpan) topSpan.textContent = active ? "Stop Sim" : "Simulate";
+  if (dom.moreSimulateText) dom.moreSimulateText.textContent = active ? "Stop Simulation" : "Simulate Loop";
+  if (dom.moreSimulateBtn) dom.moreSimulateBtn.classList.toggle("is-active", active);
+}
+
 function stopReplayAndSim() {
   for (const tid of state.replayTimers) {
     clearTimeout(tid);
@@ -2419,7 +2442,7 @@ function stopReplayAndSim() {
   state.replayTimers = [];
   if (state.simulating) {
     state.simulating = false;
-    dom.simulateBtn.querySelector("span").textContent = "Simulate Loop";
+    setSimulatingUI(false);
   }
 }
 
@@ -2462,7 +2485,7 @@ function runSimulation() {
   }
   stopReplayAndSim();
   state.simulating = true;
-  dom.simulateBtn.querySelector("span").textContent = "Stop Sim";
+  setSimulatingUI(true);
 
   state.steps = [];
   state.hooks = [];
@@ -2613,7 +2636,7 @@ function runSimulation() {
 
   const endTid = setTimeout(() => {
     state.simulating = false;
-    dom.simulateBtn.querySelector("span").textContent = "Simulate Loop";
+    setSimulatingUI(false);
   }, 9600);
   state.replayTimers.push(endTid);
 }
@@ -2735,19 +2758,19 @@ const AUDIO_PRESET_LABELS = {
 
 function renderAudioControls() {
   const a = audio.getState();
+  const presetLabel = AUDIO_PRESET_LABELS[a.preset] || "Telemetry";
   if (dom.audioBtn) {
     dom.audioBtn.classList.toggle("is-active", a.enabled);
     dom.audioBtn.setAttribute("aria-pressed", String(a.enabled));
+    const title = a.enabled ? `Audio FX: ${presetLabel} (click to mute)` : "Audio FX: Muted (click to enable)";
+    dom.audioBtn.title = title;
+    dom.audioBtn.setAttribute("aria-label", title);
   }
   if (dom.audioIconOff && dom.audioIconOn) {
     dom.audioIconOff.classList.toggle("is-hidden", a.enabled);
     dom.audioIconOn.classList.toggle("is-hidden", !a.enabled);
   }
-  if (dom.audioBtnText) {
-    dom.audioBtnText.textContent = a.enabled ? AUDIO_PRESET_LABELS[a.preset] || "On" : "Audio";
-  }
   if (dom.audioStatusTag) {
-    const presetLabel = AUDIO_PRESET_LABELS[a.preset] || "Telemetry";
     dom.audioStatusTag.textContent = a.enabled ? `On · ${presetLabel}` : `Muted · ${presetLabel}`;
     dom.audioStatusTag.classList.toggle("is-on", a.enabled);
   }
@@ -2763,8 +2786,16 @@ function renderAudioControls() {
   if (dom.audioVolumeVal) dom.audioVolumeVal.textContent = `${volPct}%`;
 }
 
+function setMorePopoverOpen(open) {
+  if (!dom.morePopover || !dom.moreMenuBtn) return;
+  dom.morePopover.classList.toggle("is-hidden", !open);
+  dom.moreMenuBtn.classList.toggle("is-open", open);
+  dom.moreMenuBtn.setAttribute("aria-expanded", String(open));
+}
+
 function setAudioPopoverOpen(open) {
   if (!dom.audioPopover || !dom.audioMenuBtn) return;
+  if (open) setMorePopoverOpen(false);
   dom.audioPopover.classList.toggle("is-hidden", !open);
   dom.audioMenuBtn.classList.toggle("is-open", open);
   dom.audioMenuBtn.setAttribute("aria-expanded", String(open));
@@ -2826,16 +2857,50 @@ if (dom.audioTestBtn) {
   });
 }
 
+if (dom.moreMenuBtn) {
+  dom.moreMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isClosed = dom.morePopover && dom.morePopover.classList.contains("is-hidden");
+    if (isClosed) setAudioPopoverOpen(false);
+    setMorePopoverOpen(Boolean(isClosed));
+  });
+}
+
+if (dom.moreReplayBtn) {
+  dom.moreReplayBtn.addEventListener("click", () => {
+    setMorePopoverOpen(false);
+    replayCurrentSession();
+  });
+}
+
+if (dom.moreSimulateBtn) {
+  dom.moreSimulateBtn.addEventListener("click", () => {
+    setMorePopoverOpen(false);
+    runSimulation();
+  });
+}
+
 document.addEventListener("click", (e) => {
-  if (!dom.audioPopover || dom.audioPopover.classList.contains("is-hidden")) return;
-  if (dom.audioControl && !dom.audioControl.contains(e.target)) {
-    setAudioPopoverOpen(false);
+  if (dom.audioPopover && !dom.audioPopover.classList.contains("is-hidden")) {
+    if (dom.audioControl && !dom.audioControl.contains(e.target)) {
+      setAudioPopoverOpen(false);
+    }
+  }
+  if (dom.morePopover && !dom.morePopover.classList.contains("is-hidden")) {
+    if (dom.moreControl && !dom.moreControl.contains(e.target)) {
+      setMorePopoverOpen(false);
+    }
   }
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && dom.audioPopover && !dom.audioPopover.classList.contains("is-hidden")) {
-    setAudioPopoverOpen(false);
+  if (e.key === "Escape") {
+    if (dom.audioPopover && !dom.audioPopover.classList.contains("is-hidden")) {
+      setAudioPopoverOpen(false);
+    }
+    if (dom.morePopover && !dom.morePopover.classList.contains("is-hidden")) {
+      setMorePopoverOpen(false);
+    }
   }
 });
 

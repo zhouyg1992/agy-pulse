@@ -302,12 +302,14 @@ body {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 0 1 auto;
 }
 
 .session-select {
   height: 28px;
-  max-width: 240px;
-  min-width: 150px;
+  max-width: 220px;
+  min-width: 115px;
+  width: 100%;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -361,6 +363,12 @@ body {
   font-family: var(--font-mono);
   font-size: 11px;
   white-space: nowrap;
+}
+
+#model-badge-text {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .icon-sm {
@@ -426,6 +434,12 @@ body {
   border-color: rgba(245, 158, 11, 0.7);
 }
 
+.icon-only-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
 /* Audio FX Control & Popover */
 .audio-control {
   position: relative;
@@ -434,9 +448,11 @@ body {
 }
 
 .audio-toggle-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
-  padding: 0 9px;
 }
 
 .audio-toggle-btn.is-active {
@@ -446,7 +462,7 @@ body {
 }
 
 .audio-menu-btn {
-  width: 24px;
+  width: 20px;
   padding: 0;
   justify-content: center;
   border-left: none;
@@ -600,6 +616,115 @@ body {
   line-height: 1.25;
   color: var(--text-muted);
   text-align: right;
+}
+
+/* Responsive Overflow Menu */
+.more-control {
+  position: relative;
+  display: none;
+  align-items: center;
+}
+
+.more-menu-btn.is-open {
+  background: var(--bg-hover);
+  color: var(--cyan);
+}
+
+.more-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 220px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-theme="light"] .more-popover {
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+}
+
+.more-actions-section {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.more-action-item {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.more-action-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.more-action-item:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+
+.more-action-accent {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: var(--amber-dim);
+  color: var(--amber-bright);
+}
+
+.more-action-accent.is-active {
+  border-color: rgba(245, 158, 11, 0.75);
+}
+
+.more-meta-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.more-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.more-meta-label {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.more-meta-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
 }
 
 /* Main Workspace */
@@ -1153,17 +1278,33 @@ body {
   color: var(--cyan);
 }
 
+@media (max-width: 1420px) {
+  #hooks-badge {
+    display: none;
+  }
+
+  .more-control {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 1240px) {
+  #model-badge,
+  #replay-btn,
+  #simulate-btn {
+    display: none;
+  }
+
+  .more-actions-section {
+    display: flex;
+  }
+}
+
 @media (max-width: 1040px) {
   .app-shell {
     height: auto;
     min-height: 100vh;
     overflow: auto;
-  }
-
-  .topbar {
-    height: auto;
-    flex-wrap: wrap;
-    padding: 8px 12px;
   }
 
   .workspace {
@@ -1179,10 +1320,38 @@ body {
     min-height: 420px;
   }
 
+  .audio-popover,
+  .more-popover {
+    max-width: calc(100vw - 24px);
+  }
+}
+
+@media (max-width: 960px) {
+  .brand-name {
+    display: none;
+  }
+
+  .topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    gap: 7px;
+  }
+}
+
+@media (max-width: 780px) {
+  .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
   .audio-popover {
     right: auto;
     left: 0;
-    max-width: calc(100vw - 24px);
   }
 }
 
