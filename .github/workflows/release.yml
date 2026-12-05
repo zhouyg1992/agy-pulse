@@ -54,7 +54,7 @@ jobs:
             -trimpath \
             -ldflags "-s -w -X main.version=${VERSION}" \
             -o "dist/${NAME}/agy-pulse" ./cmd/agy-pulse
-          cp README.md README.en.md LICENSE "dist/${NAME}/"
+          cp README.md README.zh-CN.md LICENSE "dist/${NAME}/"
           tar -C "dist/${NAME}" -czf "dist/${NAME}.tar.gz" .
       - uses: actions/upload-artifact@v4
         with:

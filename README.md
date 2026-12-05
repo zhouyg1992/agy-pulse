@@ -2,7 +2,7 @@
 
 # AGY Pulse
 
-**面向 Antigravity CLI (`agy`) 与 OpenAI Codex CLI 的零依赖 Go + HTML5 Canvas 实时遥测看板。**
+**Real-time telemetry & 3D canvas visualization dashboard for Antigravity CLI (`agy`) and OpenAI Codex CLI — zero-dependency single Go binary.**
 
 <p>
   <a href="https://github.com/zhouyg1992/agy-pulse/releases"><img src="https://img.shields.io/github/v/release/zhouyg1992/agy-pulse?color=orange&label=release" alt="Release" /></a>
@@ -13,60 +13,61 @@
 </p>
 
 <p>
-  <strong>简体中文</strong> ·
-  <a href="./README.en.md">English</a>
+  <strong>English</strong> ·
+  <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
 </div>
 
 ---
 
-## 核心特性
+## Features
 
-- **双 Agent 零侵入实时监听** — 自动增量追踪 Antigravity（`~/.gemini/antigravity-cli/brain/*/transcript.jsonl`）与 Codex CLI（`~/.codex/sessions/**/rollout-*.jsonl`，自动跳过后台 `guardian_review`），启动时仅为历史老会话建立基线偏移，绝不刷屏或抢切画面。
-- **顶部 Agent 切换器 & 防乱跳锁定** — 支持 **`All` | `AGY` | `Codex`** 一键切换并附带实时活跃绿灯；自带 `Auto-Follow` 防抖冷却与手动选择锁定，双端并行不串线。
-- **动态互动拓扑画布** — `USER` — `AGY CORE` / `CODEX CORE (Runtime)` — `LLM ENGINE` 水平主轴搭配单线激光脉冲信号；LLM 核心采用可鼠标 3D 拖拽的 950 粒子点阵球（Thinking 时平滑加速旋转）；下方配备直连 `Tool Execution Dock`（`FS`、`SHELL`、`WEB`、`AGENT`、`MCP`）。
-- **Token 与 Prompt-Cache 瀑布图** — 逐轮展示非缓存输入（`input_tokens`）、缓存命中（`cache_read_tokens`）与输出 Token 分布及缓存命中率，兼容 Codex 的 `token_usage_record` / `token_count`。
-- **黑/白双主题 & 一键模拟演示** — 支持深空暗黑与浅色主题持久化切换，支持重放历史会话与交互式 `Simulate Loop` 动画预览。
-- **可选毫秒级 Hook 与 [`agybar`](https://github.com/zhouyg1992/agybar) 联动** — `install-hooks` 可将非阻塞生命周期 Hook 合并进 `~/.gemini/config/hooks.json`（保留现有条目并刻意跳过 `PreToolUse` 以免改动工具授权弹窗）；`statusline-tee` 可在镜像上下文占比、子代理等遥测数据的同时无损透传给 `agybar`。
+- **Dual-Agent Zero-Config Sidecar Watching** — Incrementally tails both Antigravity (`~/.gemini/antigravity-cli/brain/*/transcript.jsonl`) and Codex CLI (`~/.codex/sessions/**/rollout-*.jsonl`, skipping background `guardian_review` rollouts). Seeds EOF baseline offsets for older historical sessions on startup to avoid SSE flooding.
+- **Topbar Agent Switcher & Anti-Thrash Locking** — Switch seamlessly between **`All` | `AGY` | `Codex`** with live activity indicator dots, `Auto-Follow` cooldown protection, and automatic lock-on when selecting a session manually.
+- **Animated Interactive Topology** — Horizontal `USER` — `AGY CORE` / `CODEX CORE (Runtime)` — `LLM ENGINE` main rail with single-line optical laser pulses, **7 draggable 3D LLM engine visual styles** (`Point Cloud`, `Prism Sphere`, `Event Horizon`, `Dyson Rings`, `Toroidal Flux`, `4D Tesseract`, `Neural Lattice`) that dynamically accelerate while thinking, and orthogonal bus conduits feeding the `Tool Execution Dock` (`FS`, `SHELL`, `WEB`, `AGENT`, `MCP`).
+- **Procedural Web Audio Telemetry FX** — Zero-dependency Web Audio API synthesizer with 3 presets (`Telemetry`, `Ambient`, `Notify`), per-node spatial stereo panning, volume slider, and background-tab filtering (playing `Done` & `Error` cues only when backgrounded).
+- **Token & Prompt-Cache Waterfall** — Per-round breakdown of uncached `input_tokens`, `cache_read_tokens`, `output_tokens`, and cache hit percentage across both `agy` transcripts and Codex `token_usage_record` / `token_count` events.
+- **Dark / Light Themes & Simulation** — Persistent dark/light theme toggle, historical session replay, and an interactive `Simulate Loop` demo mode.
+- **Optional Millisecond Hooks & [`agybar`](https://github.com/zhouyg1992/agybar) Tee** — Merge non-blocking lifecycle hooks into `~/.gemini/config/hooks.json` (omitting `PreToolUse` so tool permission prompts remain untouched) or mirror `statusLine` telemetry while forwarding stdin/stdout to `agybar`.
 
 ---
 
-## 安装方式
+## Installation
 
-### 方式 1：一行命令安装（推荐）
+### Option 1: One-Line Installer (Recommended)
 
-直接从 GitHub Releases 下载对应平台的预编译单文件二进制（自动校验 SHA-256，无需安装 Go）：
+Downloads the prebuilt binary for your OS/architecture from GitHub Releases with SHA-256 checksum verification (no Go toolchain required):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zhouyg1992/agy-pulse/main/install.sh | sh
 ```
 
-安装完成后推荐以后台守护进程方式启动并自动打开浏览器：
+Start the dashboard as a background daemon and open `http://127.0.0.1:4318`:
 
 ```bash
 agy-pulse start --open
 ```
 
-访问 `http://127.0.0.1:4318`（PID 与运行日志保存在 `~/.local/state/agy-pulse/`，也可以用 `agy-pulse serve -d` 后台启动，或直接 `agy-pulse serve` 在前台运行）。
+PID metadata and logs are stored in `~/.local/state/agy-pulse/` (you can also pass `-d` / `--daemon` to `agy-pulse serve`, or run `agy-pulse serve` in the foreground).
 
-**常用安装脚本参数：**
+**Installer flags & environment variables:**
 
-| 参数 / 环境变量 | 说明 |
+| Option / Env Var | Description |
 | :--- | :--- |
-| `--version vX.Y.Z` / `AGY_PULSE_VERSION` | 安装指定版本（默认安装最新 Release） |
-| `--dir DIR` / `AGY_PULSE_BIN_DIR` | 指定安装目录（默认 `~/.local/bin`） |
-| `--with-hooks` | 安装二进制后顺便执行 `agy-pulse install-hooks` |
-| `--hooks-file PATH` | 配合 `--with-hooks` 指定自定义 `hooks.json` 路径 |
-| `AGY_PULSE_DOWNLOAD_BASE` | 覆盖默认的 GitHub Releases 下载前缀（镜像加速场景） |
+| `--version vX.Y.Z` / `AGY_PULSE_VERSION` | Install a specific tag (defaults to latest release) |
+| `--dir DIR` / `AGY_PULSE_BIN_DIR` | Target binary directory (defaults to `~/.local/bin`) |
+| `--with-hooks` | Also run `agy-pulse install-hooks` after installing the binary |
+| `--hooks-file PATH` | Custom `hooks.json` path when `--with-hooks` is set |
+| `AGY_PULSE_DOWNLOAD_BASE` | Override release download base URL (mirrors/proxies) |
 
-### 方式 2：`go install`
+### Option 2: `go install`
 
 ```bash
 go install github.com/zhouyg1992/agy-pulse/cmd/agy-pulse@latest
 ```
 
-### 方式 3：源码编译
+### Option 3: Build from Source
 
 ```bash
 git clone https://github.com/zhouyg1992/agy-pulse.git
@@ -77,38 +78,39 @@ go build -o agy-pulse ./cmd/agy-pulse
 
 ---
 
-## 使用与 CLI 命令
+## Usage & CLI Reference
 
-| 命令 | 说明 |
+| Command / Flag | Description |
 | :--- | :--- |
-| `agy-pulse start [--open]` | 以后台守护进程启动看板（`--open` 自动带 Token 打开浏览器，支持所有 `serve` 参数） |
-| `agy-pulse stop` | 停止后台守护进程并清理 PID 文件 |
-| `agy-pulse restart` | 重启后台守护进程 |
-| `agy-pulse status` | 查看运行状态、PID、访问地址、监听来源与日志路径 |
-| `agy-pulse logs [-n 50]` | 查看后台日志最后 `N` 行（默认 `~/.local/state/agy-pulse/agy-pulse.log`） |
-| `agy-pulse token [--rotate]` | 查看当前访问 Token 与登录 URL（加 `--rotate` 轮换新 Token） |
-| `agy-pulse [serve] [-d]` | 启动内置 HTTP/SSE 看板服务（前台运行；加 `-d`/`--daemon` 转后台） |
-| `--token <tok>` / `--no-auth` | 自定义访问 Token 或显式关闭鉴权（也可通过 `AGY_PULSE_TOKEN` 环境变量传入） |
-| `--source all\|agy\|codex` | 指定监听来源：全部、仅 Antigravity 或仅 Codex |
-| `--addr 127.0.0.1:4318` | 自定义 HTTP 监听地址 |
-| `--brain-dir <dirs>` | 自定义逗号分隔的 AGY brain 根目录 |
-| `--codex-dir <dirs>` | 自定义逗号分隔的 Codex sessions 根目录 |
-| `--dev-web <dir>` | 从本地目录热加载前端静态资源（调试用） |
-| `agy-pulse install-hooks` | 可选：向 `~/.gemini/config/hooks.json` 写入非阻塞 `agy-pulse` Hook |
-| `agy-pulse uninstall-hooks` | 可选：安全移除 `hooks.json` 中的 `agy-pulse` 条目 |
-| `agy-pulse statusline-tee -- <cmd>` | 可选：分流 `agy` `statusLine` 数据并原样透传给下游命令（如 `agybar`） |
-| `agy-pulse version` | 查看当前版本号 |
+| `agy-pulse start [--open]` | Start as a background daemon (`--open` launches your browser with auth; accepts all `serve` flags) |
+| `agy-pulse stop` | Stop the running background daemon |
+| `agy-pulse restart` | Restart the background daemon |
+| `agy-pulse status` | Show daemon running status, PID, URL, source, and log path |
+| `agy-pulse logs [-n 50]` | Print the last `N` lines from `~/.local/state/agy-pulse/agy-pulse.log` |
+| `agy-pulse token [--rotate]` | Print the current access token and login URL (pass `--rotate` to generate a new token) |
+| `agy-pulse [serve] [-d]` | Start the sidecar HTTP/SSE server (`127.0.0.1:4318`; pass `-d`/`--daemon` for background) |
+| `--token <tok>` / `--no-auth` | Provide a custom access token or disable auth (also configurable via `AGY_PULSE_TOKEN`) |
+| `--source all\|agy\|codex` | Filter session discovery: all providers, Antigravity only, or Codex only |
+| `--addr 127.0.0.1:4318` | Custom HTTP listen address |
+| `--brain-dir <dirs>` | Comma-separated custom AGY brain root directories |
+| `--codex-dir <dirs>` | Comma-separated custom Codex session root directories |
+| `--dev-web <dir>` | Serve frontend assets from disk instead of embedded FS |
+| `agy-pulse install-hooks` | Optional: install non-blocking `agy-pulse` hooks into `~/.gemini/config/hooks.json` |
+| `agy-pulse uninstall-hooks` | Optional: remove `agy-pulse` hooks from `hooks.json` |
+| `agy-pulse statusline-tee -- <cmd>` | Optional: mirror `agy` `statusLine` telemetry while passing stdin/stdout to `<cmd>` |
+| `agy-pulse version` | Print the installed version |
 
-### 安全认证（默认开启 Token 鉴权）
+### Token Security (Enabled by Default)
 
-- 首次启动会自动生成高强度随机 Token（格式 `ap_...`）并以 `0600` 权限保存在 `~/.local/state/agy-pulse/auth.token`。
-- 除 `/api/health` 与 `/api/auth*` 外，所有 `/api/sessions`、`/api/events`、`/api/hook`、`/api/telemetry` 接口默认校验 Token；浏览器访问时可通过 `/?token=...` 一键登录或在弹窗粘贴 `agy-pulse token` 输出的密钥（登录成功后写入 `HttpOnly` Cookie 并清除 URL 参数）。
-- 本地 `agy-pulse hook` 与 `agy-pulse statusline-tee` 会自动读取 `auth.token` 或 `AGY_PULSE_TOKEN` 并附带 `Authorization: Bearer` 请求头。
-- 如需轮换密钥，执行 `agy-pulse token --rotate && agy-pulse restart`。
+- On first startup, `agy-pulse` generates a random `ap_...` access token and persists it with `0600` permissions at `~/.local/state/agy-pulse/auth.token`.
+- All `/api/sessions`, `/api/events`, `/api/hook`, and `/api/telemetry` endpoints require authentication (leaving `/api/health` and `/api/auth*` open for liveness checks and browser login).
+- Passing `?token=...` (such as via `agy-pulse start --open`) sets an `HttpOnly` session cookie and strips the token from the URL bar; alternatively paste the token from `agy-pulse token` into the login prompt.
+- `agy-pulse hook` and `agy-pulse statusline-tee` automatically read `auth.token` (or `AGY_PULSE_TOKEN`) and send `Authorization: Bearer <token>`.
+- Rotate anytime with `agy-pulse token --rotate && agy-pulse restart`.
 
-### 可选：与 `agybar` 状态栏联动
+### Optional: `statusLine` Tee with `agybar`
 
-在 `~/.gemini/antigravity-cli/settings.json` 中用 `statusline-tee` 包裹 `agybar`：
+Wrap `agybar` in `~/.gemini/antigravity-cli/settings.json`:
 
 ```json
 {
@@ -122,9 +124,9 @@ go build -o agy-pulse ./cmd/agy-pulse
 
 ---
 
-## 发版流程（GitHub Releases）
+## Releasing via GitHub Actions
 
-本仓库配置了 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) 与 [`.github/workflows/release.yml`](./.github/workflows/release.yml)。推送语义化版本 Tag 即自动完成测试、跨平台编译（`darwin/arm64`、`darwin/amd64`、`linux/amd64`、`linux/arm64`）、生成 `checksums.txt` 并发布 GitHub Release（同时附带 `install.sh`）：
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) and [`.github/workflows/release.yml`](./.github/workflows/release.yml) run tests on `main`, cross-compile binaries for `darwin/arm64`, `darwin/amd64`, `linux/amd64`, and `linux/arm64` when a `v*` tag is pushed, generate `checksums.txt`, and publish the GitHub Release alongside `install.sh`:
 
 ```bash
 git tag v0.1.0
@@ -133,6 +135,6 @@ git push origin v0.1.0
 
 ---
 
-## 开源协议
+## License
 
 [MIT](./LICENSE)
