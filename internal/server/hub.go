@@ -533,7 +533,6 @@ func parseTimeBestEffort(ts string) time.Time {
 }
 
 func detectWaitingFromToolCalls(calls []model.ToolCall) (reason string, label string, waiting bool) {
-	bestPriority := 0
 	for _, tc := range calls {
 		nameLower := strings.ToLower(strings.TrimSpace(tc.Name))
 		switch nameLower {
@@ -542,20 +541,7 @@ func detectWaitingFromToolCalls(calls []model.ToolCall) (reason string, label st
 			return "question", fmt.Sprintf("Waiting for user decision (%s)", tc.Name), true
 		}
 
-		if bestPriority < 2 && isApprovalRequired(tc.Args) {
-			bestPriority = 2
-			target := strings.TrimSpace(tc.Summary)
-			if target == "" {
-				target = tc.Name
-			}
-			reason = "approval"
-			label = fmt.Sprintf("Waiting for approval (%s)", target)
-			waiting = true
-			continue
-		}
-
-		if bestPriority < 1 && isFeedbackRequested(tc.Args) {
-			bestPriority = 1
+		if !waiting && isFeedbackRequested(tc.Args) {
 			reason = "feedback"
 			label = fmt.Sprintf("Waiting for feedback (%s)", tc.Name)
 			waiting = true
@@ -582,38 +568,6 @@ func isArgBoolTrue(v any) bool {
 	default:
 		return false
 	}
-}
-
-func isArgBoolFalse(v any) bool {
-	switch val := v.(type) {
-	case bool:
-		return !val
-	case string:
-		return strings.EqualFold(strings.TrimSpace(val), "false")
-	default:
-		return false
-	}
-}
-
-func isApprovalRequired(args map[string]any) bool {
-	if len(args) == 0 {
-		return false
-	}
-	if v, ok := lookupArgFold(args, "BypassSandbox"); ok && isArgBoolTrue(v) {
-		return true
-	}
-	if v, ok := lookupArgFold(args, "with_escalated_permissions"); ok && isArgBoolTrue(v) {
-		return true
-	}
-	if v, ok := lookupArgFold(args, "SafeToAutoRun"); ok && isArgBoolFalse(v) {
-		return true
-	}
-	if v, ok := lookupArgFold(args, "sandbox_permissions"); ok {
-		if s, isStr := v.(string); isStr && strings.EqualFold(strings.TrimSpace(s), "require_escalated") {
-			return true
-		}
-	}
-	return false
 }
 
 func isFeedbackRequested(args map[string]any) bool {

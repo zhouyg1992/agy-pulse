@@ -1892,9 +1892,8 @@ function triggerHookAnimation(hook) {
 function syncWaitingAlert() {
   const isWaiting = state.liveState === "waiting_user";
   const dismissed = isWaiting && state.waitingDismissKey !== 0 && state.waitingDismissKey === state.waitingEpisodeId;
-  const initialDelayMs = state.waitingReason === "approval" ? 1500 : 400;
   audio.setWaitingAlert(isWaiting && !dismissed, {
-    initialDelayMs,
+    initialDelayMs: 400,
     intervalMs: 4500,
     maxCycles: 40,
   });
