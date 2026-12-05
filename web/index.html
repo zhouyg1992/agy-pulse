@@ -131,9 +131,22 @@
                   <input id="audio-volume" class="audio-vol-slider" type="range" min="0" max="100" step="1" value="55" />
                   <span id="audio-volume-val" class="audio-vol-val tabular">55%</span>
                 </div>
+                <div class="audio-wait-row">
+                  <button
+                    id="audio-wait-toggle"
+                    class="audio-wait-toggle is-active"
+                    type="button"
+                    aria-pressed="true"
+                    title="Periodic beep when waiting for user confirmation or input"
+                  >
+                    <span class="audio-wait-dot"></span>
+                    <span>Wait Alert (嘟嘟嘟)</span>
+                  </button>
+                  <button id="audio-wait-test-btn" class="action-btn audio-test-btn" type="button">Test Beep</button>
+                </div>
                 <div class="audio-popover-foot">
                   <button id="audio-test-btn" class="action-btn audio-test-btn" type="button">Test Sound</button>
-                  <span class="audio-hint">Background tabs play Done &amp; Error only</span>
+                  <span class="audio-hint">Background tabs play Wait, Done &amp; Error</span>
                 </div>
               </div>
             </div>

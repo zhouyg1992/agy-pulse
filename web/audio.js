@@ -4,6 +4,7 @@ const STORAGE_KEYS = {
   enabled: "agy-pulse.audioEnabled",
   preset: "agy-pulse.audioPreset",
   volume: "agy-pulse.audioVolume",
+  waitAlert: "agy-pulse.waitAlert",
 };
 
 const VALID_PRESETS = new Set(["telemetry", "ambient", "notify"]);
@@ -59,7 +60,16 @@ export function createPulseAudio() {
     enabled: readStorage(STORAGE_KEYS.enabled, "0") === "1",
     preset: normalizePreset(readStorage(STORAGE_KEYS.preset, "telemetry")),
     volume: Number.isFinite(savedVol) ? clamp(savedVol, 0, 1) : 0.55,
+    waitAlert: readStorage(STORAGE_KEYS.waitAlert, "1") !== "0",
     backgrounded: typeof document !== "undefined" ? Boolean(document.hidden) : false,
+  };
+
+  const waitLoop = {
+    active: false,
+    timerId: null,
+    cycles: 0,
+    intervalMs: 4500,
+    maxCycles: 40,
   };
 
   let ctx = null;
@@ -206,7 +216,7 @@ export function createPulseAudio() {
     if (!ctx || ctx.state !== "running") return false;
     if (force) return true;
     if (!state.enabled) return false;
-    const isCritical = kind === "turn_complete" || kind === "tool_error";
+    const isCritical = kind === "turn_complete" || kind === "tool_error" || kind === "waiting_user";
     if (isCritical) return true;
     if (state.backgrounded) return false;
     return state.preset !== "notify";
@@ -333,12 +343,41 @@ export function createPulseAudio() {
     playTone({ freq: 783.99, type: "sine", startTime: t0 + 0.055, attack: 0.004, decay: 0.12, peak: 0.1, pan: 0.12 });
   }
 
+  function clearWaitTimer() {
+    if (waitLoop.timerId !== null) {
+      clearTimeout(waitLoop.timerId);
+      waitLoop.timerId = null;
+    }
+  }
+
+  function scheduleNextWaitTick(delayMs) {
+    clearWaitTimer();
+    if (!waitLoop.active || waitLoop.cycles >= waitLoop.maxCycles) {
+      return;
+    }
+    waitLoop.timerId = setTimeout(() => {
+      waitLoop.timerId = null;
+      if (!waitLoop.active || waitLoop.cycles >= waitLoop.maxCycles) {
+        return;
+      }
+      if (!state.enabled || !state.waitAlert) {
+        return;
+      }
+      playWaitingBeep();
+      waitLoop.cycles++;
+      if (waitLoop.active && waitLoop.cycles < waitLoop.maxCycles) {
+        scheduleNextWaitTick(waitLoop.intervalMs);
+      }
+    }, Math.max(50, delayMs));
+  }
+
   function setEnabled(enabled, { playCue = false } = {}) {
     state.enabled = Boolean(enabled);
     writeStorage(STORAGE_KEYS.enabled, state.enabled ? "1" : "0");
 
     if (!state.enabled) {
       fadeDroneOff();
+      clearWaitTimer();
       return Promise.resolve(false);
     }
 
@@ -346,8 +385,26 @@ export function createPulseAudio() {
       if (ok && playCue && state.enabled) {
         playUnlockCue();
       }
+      if (ok && state.enabled && state.waitAlert && waitLoop.active && waitLoop.timerId === null && waitLoop.cycles < waitLoop.maxCycles) {
+        scheduleNextWaitTick(350);
+      }
       return ok;
     });
+  }
+
+  function setWaitAlertEnabled(enabled) {
+    state.waitAlert = Boolean(enabled);
+    writeStorage(STORAGE_KEYS.waitAlert, state.waitAlert ? "1" : "0");
+    if (!state.waitAlert) {
+      clearWaitTimer();
+    } else if (state.enabled && waitLoop.active && waitLoop.timerId === null && waitLoop.cycles < waitLoop.maxCycles) {
+      unlock().then((ok) => {
+        if (ok && state.enabled && state.waitAlert && waitLoop.active && waitLoop.timerId === null) {
+          scheduleNextWaitTick(250);
+        }
+      });
+    }
+    return state.waitAlert;
   }
 
   function setPreset(preset) {
@@ -382,6 +439,7 @@ export function createPulseAudio() {
       enabled: state.enabled,
       preset: state.preset,
       volume: state.volume,
+      waitAlert: state.waitAlert,
       backgrounded: state.backgrounded,
     };
   }
@@ -734,6 +792,90 @@ export function createPulseAudio() {
     d.filter.frequency.setTargetAtTime(220 + 300 * ramp, now, 0.14);
   }
 
+  function playWaitingBeep({ force = false } = {}) {
+    if (!shouldPlay("waiting_user", force)) return;
+    if (!force && !canTrigger("waiting_user", 900)) return;
+    const t0 = ctx.currentTime;
+    // Calm, warm, unhurried 3-pulse "嘟—嘟—嘟↗" motif
+    playTone({
+      freq: 620,
+      type: "sine",
+      startTime: t0,
+      attack: 0.008,
+      decay: 0.115,
+      peak: 0.13,
+      pan: -0.25,
+      filterType: "lowpass",
+      filterFreq: 1800,
+    });
+    playTone({
+      freq: 1240,
+      type: "triangle",
+      startTime: t0,
+      attack: 0.006,
+      decay: 0.09,
+      peak: 0.022,
+      pan: -0.25,
+      countVoice: false,
+    });
+
+    playTone({
+      freq: 620,
+      type: "sine",
+      startTime: t0 + 0.2,
+      attack: 0.008,
+      decay: 0.115,
+      peak: 0.13,
+      pan: -0.18,
+      filterType: "lowpass",
+      filterFreq: 1800,
+      countVoice: false,
+    });
+
+    playTone({
+      freq: 740,
+      type: "sine",
+      startTime: t0 + 0.4,
+      attack: 0.008,
+      decay: 0.165,
+      peak: 0.14,
+      pan: -0.1,
+      filterType: "lowpass",
+      filterFreq: 2000,
+      echoSend: 0.1,
+      countVoice: false,
+    });
+    playTone({
+      freq: 1480,
+      type: "triangle",
+      startTime: t0 + 0.4,
+      attack: 0.006,
+      decay: 0.12,
+      peak: 0.024,
+      pan: -0.1,
+      countVoice: false,
+    });
+  }
+
+  function setWaitingAlert(active, { initialDelayMs = 400, intervalMs = 4500, maxCycles = 40 } = {}) {
+    if (!active) {
+      waitLoop.active = false;
+      waitLoop.cycles = 0;
+      clearWaitTimer();
+      return;
+    }
+    waitLoop.intervalMs = Math.max(1000, Number(intervalMs) || 4500);
+    waitLoop.maxCycles = Math.max(1, Number(maxCycles) || 40);
+    if (waitLoop.active) {
+      return;
+    }
+    waitLoop.active = true;
+    waitLoop.cycles = 0;
+    if (state.enabled && state.waitAlert) {
+      scheduleNextWaitTick(initialDelayMs);
+    }
+  }
+
   function playPreview() {
     return unlock().then((ok) => {
       if (!ok || !ctx) return false;
@@ -759,6 +901,7 @@ export function createPulseAudio() {
     getState,
     unlock,
     setEnabled,
+    setWaitAlertEnabled,
     setPreset,
     setVolume,
     setBackgrounded,
@@ -770,6 +913,8 @@ export function createPulseAudio() {
     playToolReturn,
     playTurnComplete,
     playNeuralSurge,
+    playWaitingBeep,
+    setWaitingAlert,
     updateThinkingAmbient,
   };
 }

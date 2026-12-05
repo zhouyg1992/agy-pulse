@@ -242,3 +242,117 @@ func TestEmbeddedStaticAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestHubWaitingUserStateTransitions(t *testing.T) {
+	hub := NewHub(false)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	// 1. ask_question sets waiting_user (question) and clears on tool_result
+	hub.IngestSteps([]model.StepEvent{
+		{
+			ConversationID: "conv-wait-1",
+			StepIndex:      1,
+			Kind:           "llm_turn",
+			CreatedAt:      now,
+			ToolCalls: []model.ToolCall{
+				{Name: "ask_question", Summary: "ask_question()"},
+			},
+		},
+	}, 1, false)
+
+	d1, ok := hub.GetSession("conv-wait-1")
+	if !ok {
+		t.Fatal("expected conv-wait-1 to exist")
+	}
+	if d1.Summary.LiveState != "waiting_user" || d1.Summary.WaitingReason != "question" {
+		t.Fatalf("expected waiting_user/question, got %q/%q", d1.Summary.LiveState, d1.Summary.WaitingReason)
+	}
+
+	hub.IngestSteps([]model.StepEvent{
+		{
+			ConversationID: "conv-wait-1",
+			StepIndex:      2,
+			Kind:           "tool_result",
+			MatchedTool:    "ask_question",
+			CreatedAt:      now,
+		},
+	}, 0, false)
+
+	d1After, _ := hub.GetSession("conv-wait-1")
+	if d1After.Summary.LiveState != "thinking" || d1After.Summary.WaitingReason != "" {
+		t.Fatalf("expected thinking with empty waitingReason, got %q/%q", d1After.Summary.LiveState, d1After.Summary.WaitingReason)
+	}
+
+	// 2. BypassSandbox: "true" sets waiting_user (approval) and clears on tool_result
+	hub.IngestSteps([]model.StepEvent{
+		{
+			ConversationID: "conv-wait-2",
+			StepIndex:      1,
+			Kind:           "llm_turn",
+			CreatedAt:      now,
+			ToolCalls: []model.ToolCall{
+				{
+					Name:    "run_command",
+					Summary: "run_command(git push)",
+					Args:    map[string]any{"BypassSandbox": "true"},
+				},
+			},
+		},
+	}, 1, false)
+
+	d2, _ := hub.GetSession("conv-wait-2")
+	if d2.Summary.LiveState != "waiting_user" || d2.Summary.WaitingReason != "approval" {
+		t.Fatalf("expected waiting_user/approval, got %q/%q", d2.Summary.LiveState, d2.Summary.WaitingReason)
+	}
+
+	hub.IngestSteps([]model.StepEvent{
+		{
+			ConversationID: "conv-wait-2",
+			StepIndex:      2,
+			Kind:           "tool_result",
+			MatchedTool:    "run_command",
+			CreatedAt:      now,
+		},
+	}, 0, false)
+
+	d2After, _ := hub.GetSession("conv-wait-2")
+	if d2After.Summary.LiveState != "thinking" || d2After.Summary.WaitingReason != "" {
+		t.Fatalf("expected thinking after approval result, got %q/%q", d2After.Summary.LiveState, d2After.Summary.WaitingReason)
+	}
+
+	// 3. IngestTelemetry waiting_for_approval -> thinking
+	if err := hub.IngestTelemetry([]byte(`{"conversation_id":"conv-wait-3","agent_state":"waiting_for_approval"}`)); err != nil {
+		t.Fatalf("IngestTelemetry waiting_for_approval: %v", err)
+	}
+	d3, _ := hub.GetSession("conv-wait-3")
+	if d3.Summary.LiveState != "waiting_user" || d3.Summary.WaitingReason != "approval" {
+		t.Fatalf("expected waiting_user/approval from telemetry, got %q/%q", d3.Summary.LiveState, d3.Summary.WaitingReason)
+	}
+
+	if err := hub.IngestTelemetry([]byte(`{"conversation_id":"conv-wait-3","agent_state":"thinking"}`)); err != nil {
+		t.Fatalf("IngestTelemetry thinking: %v", err)
+	}
+	d3After, _ := hub.GetSession("conv-wait-3")
+	if d3After.Summary.LiveState != "thinking" || d3After.Summary.WaitingReason != "" {
+		t.Fatalf("expected thinking after telemetry update, got %q/%q", d3After.Summary.LiveState, d3After.Summary.WaitingReason)
+	}
+
+	// 4. Historical initial sync settles old ask_question to idle with empty waitingReason
+	oldTs := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	hub.IngestSteps([]model.StepEvent{
+		{
+			ConversationID: "conv-wait-old",
+			StepIndex:      1,
+			Kind:           "llm_turn",
+			CreatedAt:      oldTs,
+			ToolCalls: []model.ToolCall{
+				{Name: "ask_question", Summary: "ask_question()"},
+			},
+		},
+	}, 1, true)
+
+	dOld, _ := hub.GetSession("conv-wait-old")
+	if dOld.Summary.LiveState != "idle" || dOld.Summary.WaitingReason != "" {
+		t.Fatalf("expected old initial step to settle to idle with empty waitingReason, got %q/%q", dOld.Summary.LiveState, dOld.Summary.WaitingReason)
+	}
+}

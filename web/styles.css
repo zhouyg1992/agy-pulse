@@ -230,6 +230,37 @@ body {
   background: var(--cyan);
 }
 
+.status-pill.state-waiting_user {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fb7185;
+  cursor: pointer;
+  animation: waitPillPulse 1.8s ease-in-out infinite;
+}
+:root[data-theme="light"] .status-pill.state-waiting_user {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.10);
+}
+.status-pill.state-waiting_user .status-dot {
+  background: var(--coral);
+  animation: pulseDot 0.9s ease-in-out infinite;
+}
+.status-pill.state-waiting_user.is-muted {
+  animation: none;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+.status-pill.state-waiting_user.is-muted .status-dot {
+  background: var(--amber);
+  animation: none;
+}
+
+@keyframes waitPillPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.28); }
+  50% { box-shadow: 0 0 0 5px rgba(244, 63, 94, 0); }
+}
+
 @keyframes pulseDot {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.4; transform: scale(0.75); }
@@ -593,6 +624,53 @@ body {
   font-size: 11px;
   color: var(--text-secondary);
   flex-shrink: 0;
+}
+
+.audio-wait-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audio-wait-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.audio-wait-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.audio-wait-toggle.is-active {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.12);
+  color: var(--text-primary);
+}
+
+.audio-wait-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.audio-wait-toggle.is-active .audio-wait-dot {
+  background: var(--coral);
 }
 
 .audio-popover-foot {

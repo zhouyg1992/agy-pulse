@@ -72,7 +72,8 @@ type SessionSummary struct {
 	Model                string          `json:"model,omitempty"`
 	UpdatedAt            string          `json:"updatedAt"`
 	StepCount            int             `json:"stepCount"`
-	LiveState            string          `json:"liveState"` // idle, thinking, tool_running, active
+	LiveState            string          `json:"liveState"` // idle, thinking, tool_running, waiting_user, active
+	WaitingReason        string          `json:"waitingReason,omitempty"`
 	TotalInputTokens     int64           `json:"totalInputTokens"`
 	TotalCacheReadTokens int64           `json:"totalCacheReadTokens"`
 	TotalOutputTokens    int64           `json:"totalOutputTokens"`

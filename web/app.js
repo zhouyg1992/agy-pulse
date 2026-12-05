@@ -48,6 +48,9 @@ const state = {
   lastAutoSwitchAt: 0,
   lastActiveEventAt: 0,
   liveState: "idle",
+  waitingReason: "",
+  waitingEpisodeId: 0,
+  waitingDismissKey: 0,
   modelName: "—",
   simulating: false,
   replayTimers: [],
@@ -83,6 +86,8 @@ const dom = {
   audioStatusTag: document.getElementById("audio-status-tag"),
   audioVolume: document.getElementById("audio-volume"),
   audioVolumeVal: document.getElementById("audio-volume-val"),
+  audioWaitToggle: document.getElementById("audio-wait-toggle"),
+  audioWaitTestBtn: document.getElementById("audio-wait-test-btn"),
   audioTestBtn: document.getElementById("audio-test-btn"),
   themeBtn: document.getElementById("theme-btn"),
   themeIconSun: document.getElementById("theme-icon-sun"),
@@ -368,6 +373,7 @@ const neuralState = {
   spinSpeed: 0.008,
   lastFrameMs: 0,
   lastConduitPulse: 0,
+  lastWaitingPulse: 0,
   impactPower: 0,
   impactPhase: 0,
 };
@@ -991,12 +997,26 @@ function drawToolBusBase(ctx, layout) {
   ctx.restore();
 }
 
-function drawUserAnchor(ctx, node, accent, isHot) {
+function drawUserAnchor(ctx, node, accent, isHot, isWaiting = false, now = 0) {
   ctx.save();
-  if (isHot) {
+  if (isWaiting) {
+    const t1 = ((now * 0.00075) % 1);
+    const t2 = ((now * 0.00075 + 0.5) % 1);
+    for (const t of [t1, t2]) {
+      const r = node.r * (1.05 + t * 1.15);
+      const alpha = (1 - t) * 0.55;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = hexAlpha(COLORS.coral, alpha);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+  }
+  const activeAccent = isWaiting ? COLORS.coral : accent;
+  if (isHot || isWaiting) {
     const grad = ctx.createRadialGradient(node.x, node.y, node.r * 0.4, node.x, node.y, node.r * 1.9);
-    grad.addColorStop(0, hexAlpha(accent, 0.24));
-    grad.addColorStop(1, hexAlpha(accent, 0));
+    grad.addColorStop(0, hexAlpha(activeAccent, isWaiting ? 0.30 : 0.24));
+    grad.addColorStop(1, hexAlpha(activeAccent, 0));
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(node.x, node.y, node.r * 1.9, 0, Math.PI * 2);
@@ -1008,26 +1028,26 @@ function drawUserAnchor(ctx, node, accent, isHot) {
   ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
   ctx.fillStyle = COLORS.nodeBg;
   ctx.fill();
-  ctx.lineWidth = isHot ? 1.8 : 1.3;
-  ctx.strokeStyle = isHot ? accent : COLORS.borderIdle;
+  ctx.lineWidth = isHot || isWaiting ? 1.8 : 1.3;
+  ctx.strokeStyle = isHot || isWaiting ? activeAccent : COLORS.borderIdle;
   ctx.stroke();
 
   // Inner concentric ring + glowing core dot
   ctx.beginPath();
   ctx.arc(node.x, node.y, node.r * 0.62, 0, Math.PI * 2);
-  ctx.strokeStyle = hexAlpha(accent, isHot ? 0.52 : 0.22);
+  ctx.strokeStyle = hexAlpha(activeAccent, isHot || isWaiting ? 0.58 : 0.22);
   ctx.lineWidth = 1;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(node.x, node.y, isHot ? 4.2 : 3.0, 0, Math.PI * 2);
-  ctx.fillStyle = isHot ? COLORS.sparkCore : hexAlpha(accent, 0.65);
+  ctx.arc(node.x, node.y, isHot || isWaiting ? 4.2 : 3.0, 0, Math.PI * 2);
+  ctx.fillStyle = isHot || isWaiting ? COLORS.sparkCore : hexAlpha(activeAccent, 0.65);
   ctx.fill();
 
   // 4 delicate exterior crosshair ticks (6px corner marks)
   const t0 = node.r + 5;
   const t1 = t0 + 6;
-  ctx.strokeStyle = hexAlpha(isHot ? accent : COLORS.muted, isHot ? 0.72 : 0.42);
+  ctx.strokeStyle = hexAlpha(isHot || isWaiting ? activeAccent : COLORS.muted, isHot || isWaiting ? 0.78 : 0.42);
   ctx.lineWidth = 1.1;
   for (let i = 0; i < 4; i++) {
     const a = Math.PI * 0.25 + (i * Math.PI) / 2;
@@ -1044,9 +1064,9 @@ function drawUserAnchor(ctx, node, accent, isHot) {
   ctx.font = "600 10.5px 'JetBrains Mono', monospace";
   ctx.fillText(node.label, node.x, node.y + node.r + 16);
 
-  ctx.fillStyle = isHot ? accent : COLORS.muted;
+  ctx.fillStyle = isWaiting ? COLORS.coral : isHot ? accent : COLORS.muted;
   ctx.font = "500 9.5px 'JetBrains Mono', monospace";
-  ctx.fillText(node.sub || "", node.x, node.y + node.r + 29);
+  ctx.fillText(isWaiting ? "Awaiting You" : node.sub || "", node.x, node.y + node.r + 29);
   ctx.restore();
 }
 
@@ -1574,6 +1594,7 @@ function renderFrame(now) {
   ctx.restore();
 
   const layout = getLayout(canvasW, canvasH);
+  const isWaiting = state.liveState === "waiting_user";
   const isThinking = state.liveState === "thinking" || state.llmThinkingUntil > now;
 
   // Ambient thinking pulse throttled >= 1150ms & only if no agy->llm pulse is in early flight
@@ -1583,6 +1604,12 @@ function renderFrame(now) {
       neuralState.lastConduitPulse = now;
       spawnParticleBurst("agy", "llm", COLORS.amber, 1, 0, 0.026, 2.2, { audioCue: null });
     }
+  }
+
+  // Gentle attention pulse toward USER node when waiting for confirmation/input
+  if (isWaiting && now - neuralState.lastWaitingPulse >= 2200) {
+    neuralState.lastWaitingPulse = now;
+    spawnParticleBurst("agy", "user", COLORS.coral, 1, 0, 0.024, 2.3, { audioCue: null });
   }
 
   // Aggregate active pulse glow & color per canonical edge
@@ -1600,8 +1627,8 @@ function renderFrame(now) {
   drawConduit(
     ctx,
     getConduitCurve(layout, "user", "agy"),
-    Math.max(state.liveState !== "idle" ? 0.35 : 0, edgeGlow["user-agy"] || 0),
-    edgeGlow["user-agy"] ? edgeColor["user-agy"] : COLORS.cyan,
+    Math.max(isWaiting ? 0.68 : state.liveState !== "idle" ? 0.35 : 0, edgeGlow["user-agy"] || 0),
+    edgeGlow["user-agy"] ? edgeColor["user-agy"] : isWaiting ? COLORS.coral : COLORS.cyan,
     false
   );
   drawConduit(
@@ -1748,7 +1775,7 @@ function renderFrame(now) {
 
   // Distinct Node Silhouettes + Tool Execution Dock
   const phase = now * 0.001;
-  drawUserAnchor(ctx, layout.user, COLORS.cyan, state.liveState === "active");
+  drawUserAnchor(ctx, layout.user, COLORS.cyan, state.liveState === "active", isWaiting, now);
   drawAgyRouter(ctx, layout.agy, COLORS.cyan, state.liveState !== "idle", state.liveState !== "idle" ? phase : 0);
   drawLLMEngine(ctx, layout.llm, now, isThinking);
   drawToolDock(ctx, layout, now);
@@ -1862,6 +1889,42 @@ function triggerHookAnimation(hook) {
 // ---------------------------------------------------------------------------
 // UI Rendering (XSS-safe DOM builders using textContent only)
 // ---------------------------------------------------------------------------
+function syncWaitingAlert() {
+  const isWaiting = state.liveState === "waiting_user";
+  const dismissed = isWaiting && state.waitingDismissKey !== 0 && state.waitingDismissKey === state.waitingEpisodeId;
+  const initialDelayMs = state.waitingReason === "approval" ? 1500 : 400;
+  audio.setWaitingAlert(isWaiting && !dismissed, {
+    initialDelayMs,
+    intervalMs: 4500,
+    maxCycles: 40,
+  });
+}
+
+function setLiveState(nextState, waitingReason = "") {
+  const normalized = nextState || "idle";
+  if (normalized === "waiting_user") {
+    if (state.liveState !== "waiting_user") {
+      state.waitingEpisodeId += 1;
+      state.waitingDismissKey = 0;
+    }
+    state.liveState = "waiting_user";
+    state.waitingReason = waitingReason || state.waitingReason || "input";
+  } else {
+    state.liveState = normalized;
+    state.waitingReason = "";
+    state.waitingDismissKey = 0;
+  }
+  syncWaitingAlert();
+}
+
+function formatWaitingPillText(reason, dismissed) {
+  let label = "WAITING INPUT";
+  if (reason === "approval") label = "WAITING APPROVAL";
+  else if (reason === "question") label = "WAITING DECISION";
+  else if (reason === "feedback") label = "WAITING FEEDBACK";
+  return dismissed ? `${label} · MUTED` : label;
+}
+
 function renderAll() {
   renderHeader();
   renderWaterfall();
@@ -1872,8 +1935,19 @@ function renderAll() {
 function renderHeader() {
   const sess = currentSession();
   const live = state.liveState || (sess ? sess.liveState : "idle") || "idle";
-  dom.livePill.className = `status-pill state-${live}`;
-  dom.livePillText.textContent = live.toUpperCase().replace("_", " ");
+  const reason = state.waitingReason || (sess ? sess.waitingReason : "") || "";
+  const isWaiting = live === "waiting_user";
+  const isMuted = isWaiting && state.waitingDismissKey !== 0 && state.waitingDismissKey === state.waitingEpisodeId;
+
+  dom.livePill.className = `status-pill state-${live}${isMuted ? " is-muted" : ""}`;
+  dom.livePillText.textContent = isWaiting
+    ? formatWaitingPillText(reason, isMuted)
+    : live.toUpperCase().replace("_", " ");
+  dom.livePill.title = isWaiting
+    ? isMuted
+      ? "Click to resume waiting beep reminder"
+      : "Click to silence beep reminder for this prompt"
+    : "";
 
   const model = (sess && sess.model) || state.modelName || "—";
   state.modelName = model;
@@ -2346,14 +2420,14 @@ function connectSSE() {
     upsertSessionSummary(summary);
     if (state.simulating) return;
 
-    if (summary.liveState !== "idle" && canAutoSwitch(summary.id, sessionProvider(summary))) {
+    if (summary.liveState !== "idle" && canAutoSwitch(summary.id, sessionProvider(summary), summary.liveState === "waiting_user")) {
       state.lastAutoSwitchAt = performance.now();
       selectSession(summary.id);
       return;
     }
     if (summary.id === state.activeSessionId) {
       state.lastActiveEventAt = performance.now();
-      state.liveState = summary.liveState || "idle";
+      setLiveState(summary.liveState || "idle", summary.waitingReason || "");
       if (summary.model) state.modelName = summary.model;
       if (summary.lastActivity) state.lastActivityText = summary.lastActivity;
     }
@@ -2408,7 +2482,7 @@ let selectSeq = 0;
 
 function applySessionDetail(detail) {
   state.activeSessionId = detail.summary.id;
-  state.liveState = detail.summary.liveState || "idle";
+  setLiveState(detail.summary.liveState || "idle", detail.summary.waitingReason || "");
   state.modelName = detail.summary.model || "—";
   state.steps = detail.steps || [];
   state.hooks = detail.hooks || [];
@@ -2469,6 +2543,7 @@ function stopReplayAndSim() {
   if (state.simulating) {
     state.simulating = false;
     setSimulatingUI(false);
+    setLiveState("idle");
   }
 }
 
@@ -2620,13 +2695,43 @@ function runSimulation() {
       },
     },
     {
-      delay: 8550,
+      delay: 7550,
       type: "step",
-      liveState: "idle",
+      liveState: "waiting_user",
+      waitingReason: "question",
       data: {
         stepIndex: 6,
         kind: "llm_turn",
-        createdAt: tsAt(8.5),
+        createdAt: tsAt(7.55),
+        model: "gemini-4-neon-high",
+        inputTokens: 920,
+        cacheReadTokens: 16200,
+        outputTokens: 140,
+        thinking: "Checking whether to run the full race detector suite before wrapping up.",
+        toolCalls: [{ name: "ask_question", summary: "ask_question(Run go test -race?)" }],
+      },
+    },
+    {
+      delay: 13200,
+      type: "step",
+      liveState: "thinking",
+      data: {
+        stepIndex: 7,
+        kind: "tool_result",
+        matchedTool: "ask_question",
+        durationMs: 5650,
+        createdAt: tsAt(13.2),
+        content: "A1: Yes, run full -race verification",
+      },
+    },
+    {
+      delay: 14600,
+      type: "step",
+      liveState: "idle",
+      data: {
+        stepIndex: 8,
+        kind: "llm_turn",
+        createdAt: tsAt(14.6),
         model: "gemini-4-neon-high",
         inputTokens: 640,
         cacheReadTokens: 16800,
@@ -2635,17 +2740,17 @@ function runSimulation() {
       },
     },
     {
-      delay: 9100,
+      delay: 15150,
       type: "hook",
       liveState: "idle",
-      data: { event: "Stop", terminationReason: "NO_TOOL_CALL", timestamp: tsAt(9.1) },
+      data: { event: "Stop", terminationReason: "NO_TOOL_CALL", timestamp: tsAt(15.15) },
     },
   ];
 
   script.forEach((ev) => {
     const tid = setTimeout(() => {
       if (!state.simulating) return;
-      state.liveState = ev.liveState;
+      setLiveState(ev.liveState, ev.waitingReason || "");
       if (ev.type === "step") {
         state.steps.push(ev.data);
         triggerStepAnimation(ev.data);
@@ -2663,7 +2768,8 @@ function runSimulation() {
   const endTid = setTimeout(() => {
     state.simulating = false;
     setSimulatingUI(false);
-  }, 9600);
+    setLiveState("idle");
+  }, 15650);
   state.replayTimers.push(endTid);
 }
 
@@ -2688,9 +2794,10 @@ function setAutoFollow(enabled) {
   dom.followBtn.setAttribute("aria-pressed", String(state.autoFollow));
 }
 
-function canAutoSwitch(targetId, targetProvider) {
+function canAutoSwitch(targetId, targetProvider, urgent = false) {
   if (!state.autoFollow || !targetId || targetId === state.activeSessionId) return false;
   if (!matchesProviderFilter(targetProvider)) return false;
+  if (urgent && state.liveState !== "waiting_user") return true;
   const now = performance.now();
   if (state.liveState !== "idle" && now - state.lastActiveEventAt < 5000) return false;
   return now - state.lastAutoSwitchAt >= 2000;
@@ -2722,7 +2829,7 @@ function applyProviderFilter(next, switchIfNeeded = true) {
       }
       stopReplayAndSim();
       state.activeSessionId = "";
-      state.liveState = "idle";
+      setLiveState("idle");
       state.modelName = "—";
       state.steps = [];
       state.hooks = [];
@@ -2810,6 +2917,10 @@ function renderAudioControls() {
   const volPct = Math.round(a.volume * 100);
   if (dom.audioVolume) dom.audioVolume.value = String(volPct);
   if (dom.audioVolumeVal) dom.audioVolumeVal.textContent = `${volPct}%`;
+  if (dom.audioWaitToggle) {
+    dom.audioWaitToggle.classList.toggle("is-active", a.waitAlert);
+    dom.audioWaitToggle.setAttribute("aria-pressed", String(a.waitAlert));
+  }
 }
 
 function setMorePopoverOpen(open) {
@@ -2880,6 +2991,32 @@ if (dom.audioVolume) {
 if (dom.audioTestBtn) {
   dom.audioTestBtn.addEventListener("click", () => {
     audio.playPreview();
+  });
+}
+
+if (dom.audioWaitToggle) {
+  dom.audioWaitToggle.addEventListener("click", () => {
+    const next = !audio.getState().waitAlert;
+    audio.setWaitAlertEnabled(next);
+    renderAudioControls();
+  });
+}
+
+if (dom.audioWaitTestBtn) {
+  dom.audioWaitTestBtn.addEventListener("click", () => {
+    audio.unlock().then((ok) => {
+      if (ok) audio.playWaitingBeep({ force: true });
+    });
+  });
+}
+
+if (dom.livePill) {
+  dom.livePill.addEventListener("click", () => {
+    if (state.liveState !== "waiting_user") return;
+    state.waitingDismissKey =
+      state.waitingDismissKey === state.waitingEpisodeId ? 0 : state.waitingEpisodeId;
+    syncWaitingAlert();
+    renderHeader();
   });
 }
 

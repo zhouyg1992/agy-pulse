@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	maxStepsPerSession = 800
-	maxHooksPerSession = 200
-	staleStateTimeout  = 90 * time.Second
+	maxStepsPerSession  = 800
+	maxHooksPerSession  = 200
+	staleStateTimeout   = 90 * time.Second
+	waitingStateTimeout = 10 * time.Minute
 )
 
 type sessionStore struct {
@@ -123,6 +124,7 @@ func (h *Hub) IngestSteps(steps []model.StepEvent, pendingTools int, isInitial b
 				}
 			}
 			st.summary.LiveState = "thinking"
+			st.summary.WaitingReason = ""
 			if st.summary.Provider == "codex" {
 				st.summary.LastActivity = "Prompt sent to Codex"
 			} else {
@@ -135,13 +137,22 @@ func (h *Hub) IngestSteps(steps []model.StepEvent, pendingTools int, isInitial b
 			st.summary.TotalOutputTokens += step.OutputTokens
 			st.summary.ToolCallsCount += len(step.ToolCalls)
 			if len(step.ToolCalls) > 0 {
-				st.summary.LiveState = "tool_running"
-				st.summary.LastActivity = fmt.Sprintf("Dispatched %d tool(s)", len(step.ToolCalls))
+				if reason, label, waiting := detectWaitingFromToolCalls(step.ToolCalls); waiting {
+					st.summary.LiveState = "waiting_user"
+					st.summary.WaitingReason = reason
+					st.summary.LastActivity = label
+				} else {
+					st.summary.LiveState = "tool_running"
+					st.summary.WaitingReason = ""
+					st.summary.LastActivity = fmt.Sprintf("Dispatched %d tool(s)", len(step.ToolCalls))
+				}
 			} else {
 				st.summary.LiveState = "idle"
+				st.summary.WaitingReason = ""
 				st.summary.LastActivity = "Response complete"
 			}
 		case "tool_result":
+			st.summary.WaitingReason = ""
 			if pendingTools > 0 {
 				st.summary.LiveState = "tool_running"
 				st.summary.LastActivity = fmt.Sprintf("Tool done (%s), %d remaining", step.MatchedTool, pendingTools)
@@ -164,6 +175,7 @@ func (h *Hub) IngestSteps(steps []model.StepEvent, pendingTools int, isInitial b
 		// Historical transcripts settle to idle unless updated within the last 15s.
 		if parsed := parseTimeBestEffort(st.summary.UpdatedAt); parsed.IsZero() || time.Since(parsed) > 15*time.Second {
 			st.summary.LiveState = "idle"
+			st.summary.WaitingReason = ""
 		}
 		st.lastEventAt = parseTimeBestEffort(st.summary.UpdatedAt)
 	} else {
@@ -212,9 +224,11 @@ func (h *Hub) IngestHook(ev model.HookEvent) {
 	switch ev.Event {
 	case "SessionStart":
 		st.summary.LiveState = "active"
+		st.summary.WaitingReason = ""
 		st.summary.LastActivity = "Session started"
 	case "PreInvocation":
 		st.summary.LiveState = "thinking"
+		st.summary.WaitingReason = ""
 		if ev.InvocationNum > 0 {
 			st.summary.LastActivity = fmt.Sprintf("Invoking LLM (round #%d)", ev.InvocationNum)
 		} else {
@@ -222,6 +236,7 @@ func (h *Hub) IngestHook(ev model.HookEvent) {
 		}
 	case "PostToolUse":
 		st.summary.LiveState = "tool_running"
+		st.summary.WaitingReason = ""
 		if ev.ToolName != "" {
 			st.summary.LastActivity = fmt.Sprintf("Tool completed: %s", ev.ToolName)
 		} else {
@@ -229,9 +244,11 @@ func (h *Hub) IngestHook(ev model.HookEvent) {
 		}
 	case "PostInvocation":
 		st.summary.LiveState = "thinking"
+		st.summary.WaitingReason = ""
 		st.summary.LastActivity = "Sending tool results to LLM"
 	case "Stop":
 		st.summary.LiveState = "idle"
+		st.summary.WaitingReason = ""
 		if ev.TerminationReason != "" {
 			st.summary.LastActivity = "Turn ended (" + ev.TerminationReason + ")"
 		} else {
@@ -324,10 +341,25 @@ func (h *Hub) IngestTelemetry(raw []byte) error {
 	switch tel.AgentState {
 	case "thinking", "processing":
 		st.summary.LiveState = "thinking"
+		st.summary.WaitingReason = ""
 	case "running", "tool_running", "tools":
 		st.summary.LiveState = "tool_running"
+		st.summary.WaitingReason = ""
 	case "idle":
 		st.summary.LiveState = "idle"
+		st.summary.WaitingReason = ""
+	case "waiting", "waiting_for_user", "waiting_user",
+		"waiting_for_approval", "awaiting_approval", "needs_approval", "approval",
+		"permission", "confirmation", "input", "input_required", "awaiting_input":
+		st.summary.LiveState = "waiting_user"
+		if strings.Contains(tel.AgentState, "approv") ||
+			strings.Contains(tel.AgentState, "perm") ||
+			strings.Contains(tel.AgentState, "confirm") {
+			st.summary.WaitingReason = "approval"
+		} else {
+			st.summary.WaitingReason = "input"
+		}
+		st.summary.LastActivity = "Waiting for user confirmation / input"
 	}
 
 	h.broadcastLocked(
@@ -344,8 +376,13 @@ func (h *Hub) DecayStaleStates() {
 	h.mu.Lock()
 	var updates []model.SSEEnvelope
 	for _, st := range h.sessions {
-		if st.summary.LiveState != "idle" && !st.lastEventAt.IsZero() && now.Sub(st.lastEventAt) > staleStateTimeout {
+		timeout := staleStateTimeout
+		if st.summary.LiveState == "waiting_user" {
+			timeout = waitingStateTimeout
+		}
+		if st.summary.LiveState != "idle" && !st.lastEventAt.IsZero() && now.Sub(st.lastEventAt) > timeout {
 			st.summary.LiveState = "idle"
+			st.summary.WaitingReason = ""
 			st.summary.LastActivity = "Idle"
 			updates = append(updates, model.SSEEnvelope{
 				Type:      "session_update",
@@ -493,4 +530,116 @@ func parseTimeBestEffort(ts string) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+func detectWaitingFromToolCalls(calls []model.ToolCall) (reason string, label string, waiting bool) {
+	bestPriority := 0
+	for _, tc := range calls {
+		nameLower := strings.ToLower(strings.TrimSpace(tc.Name))
+		switch nameLower {
+		case "ask_question", "request_user_input", "ask_user", "ask_user_question",
+			"confirm", "user_confirmation", "prompt_user":
+			return "question", fmt.Sprintf("Waiting for user decision (%s)", tc.Name), true
+		}
+
+		if bestPriority < 2 && isApprovalRequired(tc.Args) {
+			bestPriority = 2
+			target := strings.TrimSpace(tc.Summary)
+			if target == "" {
+				target = tc.Name
+			}
+			reason = "approval"
+			label = fmt.Sprintf("Waiting for approval (%s)", target)
+			waiting = true
+			continue
+		}
+
+		if bestPriority < 1 && isFeedbackRequested(tc.Args) {
+			bestPriority = 1
+			reason = "feedback"
+			label = fmt.Sprintf("Waiting for feedback (%s)", tc.Name)
+			waiting = true
+		}
+	}
+	return reason, label, waiting
+}
+
+func lookupArgFold(args map[string]any, key string) (any, bool) {
+	for k, v := range args {
+		if strings.EqualFold(strings.TrimSpace(k), key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func isArgBoolTrue(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case string:
+		return strings.EqualFold(strings.TrimSpace(val), "true")
+	default:
+		return false
+	}
+}
+
+func isArgBoolFalse(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return !val
+	case string:
+		return strings.EqualFold(strings.TrimSpace(val), "false")
+	default:
+		return false
+	}
+}
+
+func isApprovalRequired(args map[string]any) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if v, ok := lookupArgFold(args, "BypassSandbox"); ok && isArgBoolTrue(v) {
+		return true
+	}
+	if v, ok := lookupArgFold(args, "with_escalated_permissions"); ok && isArgBoolTrue(v) {
+		return true
+	}
+	if v, ok := lookupArgFold(args, "SafeToAutoRun"); ok && isArgBoolFalse(v) {
+		return true
+	}
+	if v, ok := lookupArgFold(args, "sandbox_permissions"); ok {
+		if s, isStr := v.(string); isStr && strings.EqualFold(strings.TrimSpace(s), "require_escalated") {
+			return true
+		}
+	}
+	return false
+}
+
+func isFeedbackRequested(args map[string]any) bool {
+	if len(args) == 0 {
+		return false
+	}
+	rawMeta, ok := lookupArgFold(args, "ArtifactMetadata")
+	if !ok || rawMeta == nil {
+		return false
+	}
+	switch meta := rawMeta.(type) {
+	case map[string]any:
+		if v, exists := lookupArgFold(meta, "RequestFeedback"); exists && isArgBoolTrue(v) {
+			return true
+		}
+	case string:
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(meta), &parsed); err == nil {
+			if v, exists := lookupArgFold(parsed, "RequestFeedback"); exists && isArgBoolTrue(v) {
+				return true
+			}
+		}
+		compact := strings.ReplaceAll(strings.ToLower(meta), " ", "")
+		if strings.Contains(compact, `"requestfeedback":true`) {
+			return true
+		}
+	}
+	return false
 }
