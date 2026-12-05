@@ -1,5 +1,10 @@
 // AGY Pulse — Client-side SSE telemetry, Canvas 2D topology & inspector
 import { createPulseAudio } from "./audio.js";
+import {
+  isValidLLMStyle,
+  resetExtendedLLMStyleState,
+  drawExtendedLLMStyle,
+} from "./llm-styles.js";
 
 const audio = createPulseAudio();
 
@@ -22,7 +27,8 @@ const savedTheme = (() => {
 
 const savedLLMStyle = (() => {
   try {
-    return localStorage.getItem("agy-pulse.llmStyle") === "prism-sphere" ? "prism-sphere" : "point-cloud";
+    const stored = localStorage.getItem("agy-pulse.llmStyle") || "";
+    return isValidLLMStyle(stored) ? stored : "point-cloud";
   } catch {
     return "point-cloud";
   }
@@ -207,7 +213,7 @@ function applyTheme(theme) {
 applyTheme(state.theme);
 
 function applyLLMStyle(style) {
-  const next = style === "prism-sphere" ? "prism-sphere" : "point-cloud";
+  const next = isValidLLMStyle(style) ? style : "point-cloud";
   state.llmStyle = next;
 
   if (dom.llmStyleBar) {
@@ -227,6 +233,7 @@ function applyLLMStyle(style) {
   }
 
   clearPrismTrail();
+  resetExtendedLLMStyleState();
 }
 
 const SATELLITES = [
@@ -1509,12 +1516,31 @@ function drawLLMPrismSphere(ctx, llmNode, now, isThinking, dtScale) {
   ctx.restore();
 }
 
+function getLiveContextPct() {
+  const sess = currentSession();
+  const tel = state.telemetry || (sess && sess.telemetry);
+  if (tel && typeof tel.contextUsedPct === "number") {
+    return tel.contextUsedPct;
+  }
+  return null;
+}
+
 function drawLLMEngine(ctx, llmNode, now, isThinking) {
   const dtScale = stepLLMKinetics(now, isThinking);
-  if (state.llmStyle === "prism-sphere") {
+  if (state.llmStyle === "point-cloud") {
+    drawLLMPointCloud(ctx, llmNode, now, isThinking);
+  } else if (state.llmStyle === "prism-sphere") {
     drawLLMPrismSphere(ctx, llmNode, now, isThinking, dtScale);
   } else {
-    drawLLMPointCloud(ctx, llmNode, now, isThinking);
+    drawExtendedLLMStyle(state.llmStyle, ctx, llmNode, now, isThinking, dtScale, {
+      COLORS,
+      hexAlpha,
+      neuralState,
+      drag3D,
+      cacheRatio: getLiveCacheRatio(),
+      contextPct: getLiveContextPct(),
+      drawLLMLabel,
+    });
   }
 }
 

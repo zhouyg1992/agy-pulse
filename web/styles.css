@@ -873,7 +873,8 @@ body {
 }
 
 .llm-style-bar {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -886,13 +887,13 @@ body {
 
 .style-chip {
   height: 22px;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
