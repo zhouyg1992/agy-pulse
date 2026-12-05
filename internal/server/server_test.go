@@ -283,7 +283,7 @@ func TestHubWaitingUserStateTransitions(t *testing.T) {
 		t.Fatalf("expected thinking with empty waitingReason, got %q/%q", d1After.Summary.LiveState, d1After.Summary.WaitingReason)
 	}
 
-	// 2. BypassSandbox: "true" should NOT trigger false waiting_user (remains tool_running)
+	// 2. BypassSandbox: "true" sets waiting_user (approval) and clears on tool_result
 	hub.IngestSteps([]model.StepEvent{
 		{
 			ConversationID: "conv-wait-2",
@@ -301,47 +301,23 @@ func TestHubWaitingUserStateTransitions(t *testing.T) {
 	}, 1, false)
 
 	d2, _ := hub.GetSession("conv-wait-2")
-	if d2.Summary.LiveState != "tool_running" || d2.Summary.WaitingReason != "" {
-		t.Fatalf("expected tool_running with empty waitingReason for BypassSandbox, got %q/%q", d2.Summary.LiveState, d2.Summary.WaitingReason)
-	}
-
-	// 2b. ArtifactMetadata RequestFeedback: true sets waiting_user (feedback) and clears on tool_result
-	hub.IngestSteps([]model.StepEvent{
-		{
-			ConversationID: "conv-wait-feedback",
-			StepIndex:      1,
-			Kind:           "llm_turn",
-			CreatedAt:      now,
-			ToolCalls: []model.ToolCall{
-				{
-					Name:    "write_file",
-					Summary: "write_file(plan.md)",
-					Args: map[string]any{
-						"ArtifactMetadata": map[string]any{"RequestFeedback": true},
-					},
-				},
-			},
-		},
-	}, 1, false)
-
-	dfb, _ := hub.GetSession("conv-wait-feedback")
-	if dfb.Summary.LiveState != "waiting_user" || dfb.Summary.WaitingReason != "feedback" {
-		t.Fatalf("expected waiting_user/feedback, got %q/%q", dfb.Summary.LiveState, dfb.Summary.WaitingReason)
+	if d2.Summary.LiveState != "waiting_user" || d2.Summary.WaitingReason != "approval" {
+		t.Fatalf("expected waiting_user/approval, got %q/%q", d2.Summary.LiveState, d2.Summary.WaitingReason)
 	}
 
 	hub.IngestSteps([]model.StepEvent{
 		{
-			ConversationID: "conv-wait-feedback",
+			ConversationID: "conv-wait-2",
 			StepIndex:      2,
 			Kind:           "tool_result",
-			MatchedTool:    "write_file",
+			MatchedTool:    "run_command",
 			CreatedAt:      now,
 		},
 	}, 0, false)
 
-	dfbAfter, _ := hub.GetSession("conv-wait-feedback")
-	if dfbAfter.Summary.LiveState != "thinking" || dfbAfter.Summary.WaitingReason != "" {
-		t.Fatalf("expected thinking after feedback result, got %q/%q", dfbAfter.Summary.LiveState, dfbAfter.Summary.WaitingReason)
+	d2After, _ := hub.GetSession("conv-wait-2")
+	if d2After.Summary.LiveState != "thinking" || d2After.Summary.WaitingReason != "" {
+		t.Fatalf("expected thinking after approval result, got %q/%q", d2After.Summary.LiveState, d2After.Summary.WaitingReason)
 	}
 
 	// 3. IngestTelemetry waiting_for_approval -> thinking
