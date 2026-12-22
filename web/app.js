@@ -56,6 +56,7 @@ const state = {
   replayTimers: [],
   activeTools: new Map(), // category -> { name, expiresAt }
   llmThinkingUntil: 0,
+  morphTransient: null, // { kind: "done" | "error", until: number }
   theme: savedTheme,
   llmStyle: savedLLMStyle,
   lastActivityText: "Waiting for live agy activity…",
@@ -1262,7 +1263,8 @@ function stepLLMKinetics(now, isThinking) {
   return dtScale;
 }
 
-function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", offsetY = 0) {
+function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", offsetY = 0, options = {}) {
+  const hideStatusPill = Boolean(options && options.hideStatusPill);
   ctx.save();
 
   if (placement === "above") {
@@ -1281,8 +1283,8 @@ function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", off
     ctx.fillStyle = isThinking ? COLORS.amberHot : COLORS.muted;
     ctx.fillText(subText, llmNode.x, topY + 13);
 
-    // Line 3: Centered THINKING... pill below the text lines (or subtle rule when idle)
-    if (isThinking) {
+    // Line 3: Centered THINKING... pill below the text lines (or subtle rule when idle / hidden)
+    if (isThinking && !hideStatusPill) {
       const dots = [".", "..", "..."][Math.floor(phase * 3) % 3];
       const pillText = `THINKING${dots}`;
       ctx.font = "700 9px 'JetBrains Mono', monospace";
@@ -1552,6 +1554,13 @@ function drawLLMEngine(ctx, llmNode, now, isThinking) {
   } else if (state.llmStyle === "prism-sphere") {
     drawLLMPrismSphere(ctx, llmNode, now, isThinking, dtScale);
   } else {
+    const subTool = state.activeTools.get("SUBAGENT");
+    const hasSubagent = Boolean(
+      (subTool && subTool.expiresAt > now) ||
+        (state.telemetry &&
+          Array.isArray(state.telemetry.subagents) &&
+          state.telemetry.subagents.some((s) => s.status && s.status !== "done" && s.status !== "idle"))
+    );
     drawExtendedLLMStyle(state.llmStyle, ctx, llmNode, now, isThinking, dtScale, {
       COLORS,
       hexAlpha,
@@ -1560,6 +1569,11 @@ function drawLLMEngine(ctx, llmNode, now, isThinking) {
       cacheRatio: getLiveCacheRatio(),
       contextPct: getLiveContextPct(),
       drawLLMLabel,
+      liveState: state.liveState,
+      waitingReason: state.waitingReason,
+      morphTransient: state.morphTransient,
+      hasSubagent,
+      canvasW,
     });
   }
 }
@@ -1793,6 +1807,7 @@ function triggerStepAnimation(step) {
   if (step.kind === "user_input") {
     const sess = currentSession();
     const isCodex = step.provider === "codex" || (sess && sess.provider === "codex");
+    state.morphTransient = null;
     state.llmThinkingUntil = now + 1800;
     state.lastActivityText = isCodex ? "Prompt sent to Codex" : "Prompt sent to AGY orchestrator";
     audio.playUserSend();
@@ -1827,6 +1842,7 @@ function triggerStepAnimation(step) {
       });
       state.lastActivityText = `Dispatching ${step.toolCalls.map((t) => t.name).slice(0, 3).join(", ")}`;
     } else {
+      state.morphTransient = { kind: "done", until: now + 1650 };
       setTimeout(() => {
         spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
           audioCue: { kind: "turn_complete" },
@@ -1834,6 +1850,7 @@ function triggerStepAnimation(step) {
       }, 250);
     }
   } else if (step.kind === "tool_result") {
+    state.morphTransient = null;
     state.llmThinkingUntil = now + 1400;
     const cat = classifyTool(step.matchedTool);
     state.activeTools.set(cat, { name: step.matchedTool || "tool", expiresAt: now + 1800 });
@@ -1853,6 +1870,7 @@ function triggerHookAnimation(hook) {
   const now = performance.now();
   switch (hook.event) {
     case "PreInvocation":
+      state.morphTransient = null;
       state.llmThinkingUntil = now + 4500;
       triggerNeuralSurge(0.95);
       state.lastActivityText = `Hook: invoking ${shortModel(hook.modelName || state.modelName)}…`;
@@ -1862,6 +1880,9 @@ function triggerHookAnimation(hook) {
       break;
     case "PostToolUse": {
       const cat = classifyTool(hook.toolName);
+      if (hook.error) {
+        state.morphTransient = { kind: "error", until: now + 2000 };
+      }
       state.activeTools.set(cat, { name: hook.toolName || "tool", expiresAt: now + 2400 });
       state.lastActivityText = `Hook: ${hook.toolName || "tool"} completed`;
       audio.playToolReturn({ category: cat, isError: Boolean(hook.error), durationMs: 0 });
@@ -1877,6 +1898,9 @@ function triggerHookAnimation(hook) {
       break;
     case "Stop":
       state.llmThinkingUntil = 0;
+      if (!(state.morphTransient && state.morphTransient.kind === "done" && state.morphTransient.until > now)) {
+        state.morphTransient = { kind: "done", until: now + 1500 };
+      }
       state.lastActivityText = `Turn finished (${hook.terminationReason || "IDLE"})`;
       spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
         audioCue: { kind: "turn_complete" },
@@ -2482,6 +2506,7 @@ let selectSeq = 0;
 
 function applySessionDetail(detail) {
   state.activeSessionId = detail.summary.id;
+  state.morphTransient = null;
   setLiveState(detail.summary.liveState || "idle", detail.summary.waitingReason || "");
   state.modelName = detail.summary.model || "—";
   state.steps = detail.steps || [];
@@ -2540,6 +2565,7 @@ function stopReplayAndSim() {
     clearTimeout(tid);
   }
   state.replayTimers = [];
+  state.morphTransient = null;
   if (state.simulating) {
     state.simulating = false;
     setSimulatingUI(false);
