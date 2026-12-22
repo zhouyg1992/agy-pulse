@@ -25,7 +25,7 @@
 
 - **双 Agent 零侵入实时监听** — 自动增量追踪 Antigravity（`~/.gemini/antigravity-cli/brain/*/transcript.jsonl`）与 Codex CLI（`~/.codex/sessions/**/rollout-*.jsonl`，自动跳过后台 `guardian_review`），启动时仅为历史老会话建立基线偏移，绝不刷屏或抢切画面。
 - **顶部 Agent 切换器 & 防乱跳锁定** — 支持 **`All` | `AGY` | `Codex`** 一键切换并附带实时活跃绿灯；自带 `Auto-Follow` 防抖冷却与手动选择锁定，双端并行不串线。
-- **动态互动拓扑画布** — `USER` — `AGY CORE` / `CODEX CORE (Runtime)` — `LLM ENGINE` 水平主轴搭配单线激光脉冲信号，并通过正交总线通道连接下方 `Tool Execution Dock`（`FS`、`SHELL`、`WEB`、`AGENT`、`MCP`）；LLM 核心内置 **7 种可鼠标 3D 拖拽的引擎视觉样式**（`Point Cloud` 点阵球、`Prism Sphere` 拖尾光球、`Event Horizon` 黑洞吸积盘、`Dyson Rings` 戴森陀螺仪星环、`Toroidal Flux` 托卡马克磁环、`4D Tesseract` 四维超立方体、`Neural Lattice` 测地神经网络晶格），Thinking 时动态平滑加速。
+- **动态互动拓扑画布** — `USER` — `AGY CORE` / `CODEX CORE (Runtime)` — `LLM ENGINE` 水平主轴搭配单线激光脉冲信号，并通过正交总线通道连接下方 `Tool Execution Dock`（`FS`、`SHELL`、`WEB`、`AGENT`、`MCP`）；LLM 核心内置 **8 种可鼠标 3D 拖拽的引擎视觉样式**（`Morph Matrix` 点阵粒子变形（默认）、`Point Cloud` 点阵球、`Prism Sphere` 拖尾光球、`Event Horizon` 黑洞吸积盘、`Dyson Rings` 戴森陀螺仪星环、`Toroidal Flux` 托卡马克磁环、`4D Tesseract` 四维超立方体、`Neural Lattice` 测地神经网络晶格），随思考阶段与工具类别动态变形加速。
 - **Web Audio 实时遥测音效** — 零依赖纯 Web Audio API 程序化合成音效引擎，内置 3 种预设（`Telemetry`、`Ambient`、`Notify`），支持按节点立体声像定位、音量滑块调节与后台标签页智能降噪（切到后台时仅提示 `Done` 与 `Error`）。
 - **Token 与 Prompt-Cache 瀑布图** — 逐轮展示非缓存输入（`input_tokens`）、缓存命中（`cache_read_tokens`）与输出 Token 分布及缓存命中率，兼容 Codex 的 `token_usage_record` / `token_count`。
 - **黑/白双主题 & 一键模拟演示** — 支持深空暗黑与浅色主题持久化切换，支持重放历史会话与交互式 `Simulate Loop` 动画预览。

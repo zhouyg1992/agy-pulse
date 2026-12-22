@@ -1,4 +1,5 @@
 // AGY Pulse — Extended 3D & Topological Renderers for LLM ENGINE
+import { drawMorphMatrix, resetMorphMatrixState } from "./llm-morph.js";
 
 export const LLM_STYLE_IDS = new Set([
   "point-cloud",
@@ -8,6 +9,7 @@ export const LLM_STYLE_IDS = new Set([
   "toroidal-flux",
   "tesseract-4d",
   "neural-geodesic",
+  "morph-matrix",
 ]);
 
 export function isValidLLMStyle(style) {
@@ -1110,6 +1112,7 @@ export function resetExtendedLLMStyleState() {
   geodesicData.nodeAct.fill(0);
   geodesicData.prevImpact = 0;
   geodesicData.lastAutoBurst = 0;
+  resetMorphMatrixState();
 }
 
 const STYLE_RENDERERS = {
@@ -1118,6 +1121,7 @@ const STYLE_RENDERERS = {
   "toroidal-flux": drawToroidalFlux,
   "tesseract-4d": drawTesseract4D,
   "neural-geodesic": drawNeuralGeodesic,
+  "morph-matrix": drawMorphMatrix,
 };
 
 export function drawExtendedLLMStyle(styleId, ctx, llmNode, now, isThinking, dtScale, env) {

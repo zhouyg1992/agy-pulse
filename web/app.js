@@ -28,9 +28,9 @@ const savedTheme = (() => {
 const savedLLMStyle = (() => {
   try {
     const stored = localStorage.getItem("agy-pulse.llmStyle") || "";
-    return isValidLLMStyle(stored) ? stored : "point-cloud";
+    return isValidLLMStyle(stored) ? stored : "morph-matrix";
   } catch {
-    return "point-cloud";
+    return "morph-matrix";
   }
 })();
 
@@ -55,7 +55,10 @@ const state = {
   simulating: false,
   replayTimers: [],
   activeTools: new Map(), // category -> { name, expiresAt }
+  lastToolCategory: "",
+  pendingToolCategories: [],
   llmThinkingUntil: 0,
+  morphTransient: null, // { kind: "done" | "error", until: number }
   theme: savedTheme,
   llmStyle: savedLLMStyle,
   lastActivityText: "Waiting for live agy activity…",
@@ -218,7 +221,7 @@ function applyTheme(theme) {
 applyTheme(state.theme);
 
 function applyLLMStyle(style) {
-  const next = isValidLLMStyle(style) ? style : "point-cloud";
+  const next = isValidLLMStyle(style) ? style : "morph-matrix";
   state.llmStyle = next;
 
   if (dom.llmStyleBar) {
@@ -1262,7 +1265,8 @@ function stepLLMKinetics(now, isThinking) {
   return dtScale;
 }
 
-function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", offsetY = 0) {
+function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", offsetY = 0, options = {}) {
+  const hideStatusPill = Boolean(options && options.hideStatusPill);
   ctx.save();
 
   if (placement === "above") {
@@ -1281,8 +1285,8 @@ function drawLLMLabel(ctx, llmNode, phase, isThinking, placement = "center", off
     ctx.fillStyle = isThinking ? COLORS.amberHot : COLORS.muted;
     ctx.fillText(subText, llmNode.x, topY + 13);
 
-    // Line 3: Centered THINKING... pill below the text lines (or subtle rule when idle)
-    if (isThinking) {
+    // Line 3: Centered THINKING... pill below the text lines (or subtle rule when idle / hidden)
+    if (isThinking && !hideStatusPill) {
       const dots = [".", "..", "..."][Math.floor(phase * 3) % 3];
       const pillText = `THINKING${dots}`;
       ctx.font = "700 9px 'JetBrains Mono', monospace";
@@ -1552,6 +1556,14 @@ function drawLLMEngine(ctx, llmNode, now, isThinking) {
   } else if (state.llmStyle === "prism-sphere") {
     drawLLMPrismSphere(ctx, llmNode, now, isThinking, dtScale);
   } else {
+    const subTool = state.activeTools.get("SUBAGENT");
+    const hasSubagent = Boolean(
+      (subTool && subTool.expiresAt > now) ||
+        (state.telemetry &&
+          Array.isArray(state.telemetry.subagents) &&
+          state.telemetry.subagents.some((s) => s.status && s.status !== "done" && s.status !== "idle"))
+    );
+    const activeToolCategory = state.lastToolCategory || (hasSubagent ? "SUBAGENT" : "");
     drawExtendedLLMStyle(state.llmStyle, ctx, llmNode, now, isThinking, dtScale, {
       COLORS,
       hexAlpha,
@@ -1560,6 +1572,12 @@ function drawLLMEngine(ctx, llmNode, now, isThinking) {
       cacheRatio: getLiveCacheRatio(),
       contextPct: getLiveContextPct(),
       drawLLMLabel,
+      liveState: state.liveState,
+      waitingReason: state.waitingReason,
+      morphTransient: state.morphTransient,
+      hasSubagent,
+      activeToolCategory,
+      canvasW,
     });
   }
 }
@@ -1793,6 +1811,8 @@ function triggerStepAnimation(step) {
   if (step.kind === "user_input") {
     const sess = currentSession();
     const isCodex = step.provider === "codex" || (sess && sess.provider === "codex");
+    state.morphTransient = null;
+    state.pendingToolCategories = [];
     state.llmThinkingUntil = now + 1800;
     state.lastActivityText = isCodex ? "Prompt sent to Codex" : "Prompt sent to AGY orchestrator";
     audio.playUserSend();
@@ -1816,6 +1836,8 @@ function triggerStepAnimation(step) {
     spawnParticleBurst("llm", "agy", hasCache ? COLORS.cyan : COLORS.amber, outCount, 0, 0.028, 2.5);
 
     if (step.toolCalls && step.toolCalls.length > 0) {
+      state.pendingToolCategories = step.toolCalls.map((tc) => classifyTool(tc.name));
+      state.lastToolCategory = state.pendingToolCategories[0] || "";
       step.toolCalls.forEach((tc, idx) => {
         const cat = classifyTool(tc.name);
         state.activeTools.set(cat, { name: tc.name, expiresAt: now + 2600 });
@@ -1827,6 +1849,8 @@ function triggerStepAnimation(step) {
       });
       state.lastActivityText = `Dispatching ${step.toolCalls.map((t) => t.name).slice(0, 3).join(", ")}`;
     } else {
+      state.pendingToolCategories = [];
+      state.morphTransient = { kind: "done", until: now + 1650 };
       setTimeout(() => {
         spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
           audioCue: { kind: "turn_complete" },
@@ -1834,8 +1858,14 @@ function triggerStepAnimation(step) {
       }, 250);
     }
   } else if (step.kind === "tool_result") {
+    state.morphTransient = null;
     state.llmThinkingUntil = now + 1400;
     const cat = classifyTool(step.matchedTool);
+    const pendingIdx = state.pendingToolCategories.indexOf(cat);
+    if (pendingIdx >= 0) {
+      state.pendingToolCategories.splice(pendingIdx, 1);
+    }
+    state.lastToolCategory = state.pendingToolCategories.length > 0 ? state.pendingToolCategories[0] : cat;
     state.activeTools.set(cat, { name: step.matchedTool || "tool", expiresAt: now + 1800 });
     state.lastActivityText = `Tool ${step.matchedTool || "result"} returned → feeding back to LLM`;
     audio.playToolReturn({ category: cat, isError: false, durationMs: step.durationMs || 0 });
@@ -1853,6 +1883,7 @@ function triggerHookAnimation(hook) {
   const now = performance.now();
   switch (hook.event) {
     case "PreInvocation":
+      state.morphTransient = null;
       state.llmThinkingUntil = now + 4500;
       triggerNeuralSurge(0.95);
       state.lastActivityText = `Hook: invoking ${shortModel(hook.modelName || state.modelName)}…`;
@@ -1862,6 +1893,10 @@ function triggerHookAnimation(hook) {
       break;
     case "PostToolUse": {
       const cat = classifyTool(hook.toolName);
+      state.lastToolCategory = cat;
+      if (hook.error) {
+        state.morphTransient = { kind: "error", until: now + 2000 };
+      }
       state.activeTools.set(cat, { name: hook.toolName || "tool", expiresAt: now + 2400 });
       state.lastActivityText = `Hook: ${hook.toolName || "tool"} completed`;
       audio.playToolReturn({ category: cat, isError: Boolean(hook.error), durationMs: 0 });
@@ -1877,6 +1912,10 @@ function triggerHookAnimation(hook) {
       break;
     case "Stop":
       state.llmThinkingUntil = 0;
+      state.pendingToolCategories = [];
+      if (!(state.morphTransient && state.morphTransient.kind === "done" && state.morphTransient.until > now)) {
+        state.morphTransient = { kind: "done", until: now + 1500 };
+      }
       state.lastActivityText = `Turn finished (${hook.terminationReason || "IDLE"})`;
       spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
         audioCue: { kind: "turn_complete" },
@@ -2482,6 +2521,9 @@ let selectSeq = 0;
 
 function applySessionDetail(detail) {
   state.activeSessionId = detail.summary.id;
+  state.morphTransient = null;
+  state.lastToolCategory = "";
+  state.pendingToolCategories = [];
   setLiveState(detail.summary.liveState || "idle", detail.summary.waitingReason || "");
   state.modelName = detail.summary.model || "—";
   state.steps = detail.steps || [];
@@ -2540,6 +2582,9 @@ function stopReplayAndSim() {
     clearTimeout(tid);
   }
   state.replayTimers = [];
+  state.morphTransient = null;
+  state.lastToolCategory = "";
+  state.pendingToolCategories = [];
   if (state.simulating) {
     state.simulating = false;
     setSimulatingUI(false);
@@ -2605,7 +2650,7 @@ function runSimulation() {
         stepIndex: 0,
         kind: "user_input",
         createdAt: tsAt(0),
-        content: "Inspect the server package and add an SSE heartbeat test.",
+        content: "Inspect server handlers, search docs, verify MCP, and delegate a test audit.",
       },
     },
     {
@@ -2615,18 +2660,18 @@ function runSimulation() {
       data: { event: "PreInvocation", modelName: "gemini-4-neon-high", invocationNum: 1, timestamp: tsAt(0.75) },
     },
     {
-      delay: 2450,
+      delay: 2350,
       type: "step",
       liveState: "tool_running",
       data: {
         stepIndex: 1,
         kind: "llm_turn",
-        createdAt: tsAt(2.4),
+        createdAt: tsAt(2.35),
         model: "gemini-4-neon-high",
         inputTokens: 14200,
         cacheReadTokens: 0,
         outputTokens: 310,
-        thinking: "Locating server handlers and existing SSE tests before making edits.",
+        thinking: "Locating server handlers and running existing tests before editing.",
         toolCalls: [
           { name: "read_file", summary: "read_file(server.go)" },
           { name: "run_command", summary: "run_command(go test ./...)" },
@@ -2634,7 +2679,7 @@ function runSimulation() {
       },
     },
     {
-      delay: 3350,
+      delay: 3950,
       type: "step",
       liveState: "tool_running",
       data: {
@@ -2642,12 +2687,12 @@ function runSimulation() {
         kind: "tool_result",
         matchedTool: "read_file",
         durationMs: 42,
-        createdAt: tsAt(3.3),
+        createdAt: tsAt(3.95),
         content: "package server\n// NewHandler builds the HTTP router...",
       },
     },
     {
-      delay: 3950,
+      delay: 5550,
       type: "step",
       liveState: "thinking",
       data: {
@@ -2655,54 +2700,99 @@ function runSimulation() {
         kind: "tool_result",
         matchedTool: "run_command",
         durationMs: 680,
-        createdAt: tsAt(3.9),
+        createdAt: tsAt(5.55),
         content: "ok   agy-pulse/internal/server   0.214s",
       },
     },
     {
-      delay: 4450,
+      delay: 6150,
       type: "hook",
       liveState: "thinking",
-      data: { event: "PreInvocation", modelName: "gemini-4-neon-high", invocationNum: 2, timestamp: tsAt(4.4) },
+      data: { event: "PreInvocation", modelName: "gemini-4-neon-high", invocationNum: 2, timestamp: tsAt(6.15) },
     },
     {
-      delay: 6150,
+      delay: 11250,
       type: "step",
       liveState: "tool_running",
       data: {
         stepIndex: 4,
         kind: "llm_turn",
-        createdAt: tsAt(6.1),
+        createdAt: tsAt(11.25),
         model: "gemini-4-neon-high",
         inputTokens: 1850,
         cacheReadTokens: 14500,
         outputTokens: 490,
-        thinking: "Prompt cache hit! Adding TestHeartbeat in server_test.go.",
-        toolCalls: [{ name: "edit_file", summary: "edit_file(server_test.go)" }],
+        thinking: "Deep reasoning complete! Checking web docs and MCP schema in parallel.",
+        toolCalls: [
+          { name: "search_web", summary: "search_web(SSE heartbeat spec)" },
+          { name: "mcp_docs_lookup", summary: "mcp_docs_lookup(telemetry schema)" },
+        ],
       },
     },
     {
-      delay: 6950,
+      delay: 12950,
       type: "step",
-      liveState: "thinking",
+      liveState: "tool_running",
       data: {
         stepIndex: 5,
         kind: "tool_result",
-        matchedTool: "edit_file",
-        durationMs: 18,
-        createdAt: tsAt(6.9),
-        content: "Edited server_test.go successfully.",
+        matchedTool: "search_web",
+        durationMs: 320,
+        createdAt: tsAt(12.95),
+        content: "SSE keepalive comments should flush periodically every 15s.",
       },
     },
     {
-      delay: 7550,
+      delay: 14650,
+      type: "step",
+      liveState: "thinking",
+      data: {
+        stepIndex: 6,
+        kind: "tool_result",
+        matchedTool: "mcp_docs_lookup",
+        durationMs: 140,
+        createdAt: tsAt(14.65),
+        content: "Matched telemetry schema v2.",
+      },
+    },
+    {
+      delay: 16150,
+      type: "step",
+      liveState: "tool_running",
+      data: {
+        stepIndex: 7,
+        kind: "llm_turn",
+        createdAt: tsAt(16.15),
+        model: "gemini-4-neon-high",
+        inputTokens: 1120,
+        cacheReadTokens: 15600,
+        outputTokens: 210,
+        thinking: "Delegating race-condition audit to a subagent.",
+        toolCalls: [{ name: "invoke_subagent", summary: "invoke_subagent(SSE Test Auditor)" }],
+      },
+    },
+    {
+      delay: 18050,
+      type: "step",
+      liveState: "thinking",
+      data: {
+        stepIndex: 8,
+        kind: "tool_result",
+        matchedTool: "invoke_subagent",
+        durationMs: 1850,
+        createdAt: tsAt(18.05),
+        content: "Subagent verified no races under go test -race.",
+      },
+    },
+    {
+      delay: 18950,
       type: "step",
       liveState: "waiting_user",
       waitingReason: "question",
       data: {
-        stepIndex: 6,
+        stepIndex: 9,
         kind: "llm_turn",
-        createdAt: tsAt(7.55),
+        createdAt: tsAt(18.95),
         model: "gemini-4-neon-high",
         inputTokens: 920,
         cacheReadTokens: 16200,
@@ -2712,26 +2802,26 @@ function runSimulation() {
       },
     },
     {
-      delay: 13200,
+      delay: 21450,
       type: "step",
       liveState: "thinking",
       data: {
-        stepIndex: 7,
+        stepIndex: 10,
         kind: "tool_result",
         matchedTool: "ask_question",
-        durationMs: 5650,
-        createdAt: tsAt(13.2),
+        durationMs: 2500,
+        createdAt: tsAt(21.45),
         content: "A1: Yes, run full -race verification",
       },
     },
     {
-      delay: 14600,
+      delay: 22750,
       type: "step",
       liveState: "idle",
       data: {
-        stepIndex: 8,
+        stepIndex: 11,
         kind: "llm_turn",
-        createdAt: tsAt(14.6),
+        createdAt: tsAt(22.75),
         model: "gemini-4-neon-high",
         inputTokens: 640,
         cacheReadTokens: 16800,
@@ -2740,10 +2830,10 @@ function runSimulation() {
       },
     },
     {
-      delay: 15150,
+      delay: 23250,
       type: "hook",
       liveState: "idle",
-      data: { event: "Stop", terminationReason: "NO_TOOL_CALL", timestamp: tsAt(15.15) },
+      data: { event: "Stop", terminationReason: "NO_TOOL_CALL", timestamp: tsAt(23.25) },
     },
   ];
 
@@ -2769,7 +2859,7 @@ function runSimulation() {
     state.simulating = false;
     setSimulatingUI(false);
     setLiveState("idle");
-  }, 15650);
+  }, 23850);
   state.replayTimers.push(endTid);
 }
 
