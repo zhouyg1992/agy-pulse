@@ -6,11 +6,24 @@ const CORE_COUNT = 465;
 const HALO_COUNT = PARTICLE_COUNT - FRAME_COUNT - CORE_COUNT; // 65
 
 const DEBOUNCE_MS = 85;
+const DEEP_THINK_THRESHOLD_MS = 3200;
+const DEEP_EVOLVE_DURATION_MS = 540;
 const REGROUP_DURATION_MS = 240;
 const REGROUP_HOLD_MS = 65;
 const EXPAND_DURATION_MS = 460;
 const SECOND_EXPAND_DURATION_MS = 430;
+const TOOL_SWITCH_DURATION_MS = 420;
 const COLLAPSE_DURATION_MS = 380;
+
+function isToolShape(id) {
+  return (
+    id === "tool_shell" ||
+    id === "tool_fs" ||
+    id === "tool_web" ||
+    id === "tool_agent" ||
+    id === "tool_mcp"
+  );
+}
 
 // ---------------------------------------------------------------------------
 // High-Density Sculptural Dot-Matrix Bitmaps (1:1 Emblems)
@@ -74,6 +87,20 @@ const GLYPH_CROSS = [
   ".###.###.",
   "###...###",
   "##.....##",
+];
+
+const GLYPH_BIDIR = [
+  ".......##..",
+  "........##.",
+  "##########.",
+  "........##.",
+  ".......##..",
+  "...........",
+  "..##.......",
+  ".##........",
+  ".##########",
+  ".##........",
+  "..##.......",
 ];
 
 function hash01(i, salt = 1) {
@@ -353,6 +380,373 @@ function buildBitmapCore(rows, targetCount, maxHalfW, maxHalfH, dotSlotFn = null
   return pts;
 }
 
+function buildInfinityLoopTargets() {
+  const sampleFrame = (t, phi, rFrac) => {
+    const st = Math.sin(t);
+    const ct = Math.cos(t);
+    const x0 = 0.89 * st;
+    const y0 = 1.24 * st * ct;
+    const z0 = 0.26 * ct;
+
+    const dx = 0.89 * ct;
+    const dy = 1.24 * Math.cos(2 * t);
+    const dz = -0.26 * st;
+    const tLen = Math.hypot(dx, dy, dz) || 1;
+    const tx = dx / tLen;
+    const ty = dy / tLen;
+    const tz = dz / tLen;
+
+    const rx = 0;
+    const ry = Math.abs(tz) > 0.9 ? 1 : 0;
+    const rz = Math.abs(tz) > 0.9 ? 0 : 1;
+
+    // N = normalize(T x ref)
+    let nx = ty * rz - tz * ry;
+    let ny = tz * rx - tx * rz;
+    let nz = tx * ry - ty * rx;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+
+    // B = T x N
+    const bx = ty * nz - tz * ny;
+    const by = tz * nx - tx * nz;
+    const bz = tx * ny - ty * nx;
+
+    const tubeR = (0.074 + 0.024 * Math.abs(st)) * rFrac;
+    const cp = Math.cos(phi);
+    const sp = Math.sin(phi);
+    return {
+      x: x0 + (cp * nx + sp * bx) * tubeR,
+      y: y0 + (cp * ny + sp * by) * tubeR,
+      z: z0 + (cp * nz + sp * bz) * tubeR,
+    };
+  };
+
+  // All 895 active particles form a fuller, unframed sculptural 3D ∞ ribbon
+  const frame = [];
+  for (let i = 0; i < FRAME_COUNT; i++) {
+    const u = i / FRAME_COUNT;
+    const t = u * Math.PI * 2;
+    const phi = i * 2.39996 + t * 3.0;
+    const p = sampleFrame(t, phi, 1.0);
+    frame.push({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      role: 0,
+      dotSlot: 0,
+      rowIdx: -1,
+      curveU: u,
+    });
+  }
+  frame.sort((a, b) => Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x));
+
+  const core = [];
+  for (let i = 0; i < CORE_COUNT; i++) {
+    const u = i / CORE_COUNT;
+    const t = u * Math.PI * 2;
+    const phi = hash01(i, 61) * Math.PI * 2;
+    const rFrac = Math.sqrt(hash01(i, 67)) * 0.64;
+    const p = sampleFrame(t, phi, rFrac);
+    core.push({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      role: 1,
+      dotSlot: 0,
+      rowIdx: -1,
+      curveU: u,
+    });
+  }
+  core.sort((a, b) => a.x * 0.9 + a.y * 0.1 - (b.x * 0.9 + b.y * 0.1));
+
+  return {
+    id: "thinking_deep",
+    isEmblem: true,
+    pts: frame.concat(core, buildTightHalo(HALO_COUNT, 1.03, 0.06, 59)),
+  };
+}
+
+function samplePolylineSegments(segments, count, zLayers, extraFn = null) {
+  const lengths = segments.map(([a, b]) => Math.hypot(b.x - a.x, b.y - a.y));
+  const totalLen = lengths.reduce((sum, l) => sum + l, 0) || 1;
+  const pts = [];
+
+  for (let i = 0; i < count; i++) {
+    const layer = i % zLayers.length;
+    const idxInLayer = Math.floor(i / zLayers.length);
+    const countInLayer = Math.ceil(count / zLayers.length);
+    let d = ((idxInLayer / Math.max(1, countInLayer)) + layer * 0.005) % 1 * totalLen;
+
+    let segIdx = 0;
+    while (segIdx < lengths.length - 1 && d > lengths[segIdx]) {
+      d -= lengths[segIdx];
+      segIdx++;
+    }
+    const segLen = lengths[segIdx] || 1;
+    const frac = Math.max(0, Math.min(1, d / segLen));
+    const [p0, p1] = segments[segIdx];
+    const x = p0.x + (p1.x - p0.x) * frac;
+    const y = p0.y + (p1.y - p0.y) * frac;
+    const pt = {
+      x,
+      y,
+      z: zLayers[layer],
+      role: 0,
+      dotSlot: 0,
+      rowIdx: -1,
+      curveU: idxInLayer / Math.max(1, countInLayer),
+    };
+    if (extraFn) extraFn(pt, segIdx, frac);
+    pts.push(pt);
+  }
+  pts.sort((a, b) => Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x));
+  return pts;
+}
+
+function buildFsDocTargets() {
+  const W = 0.56;
+  const H = 0.72;
+  const F = 0.26;
+  const segs = [
+    [{ x: -W, y: -H }, { x: W - F, y: -H }],
+    [{ x: W - F, y: -H }, { x: W, y: -H + F }],
+    [{ x: W, y: -H + F }, { x: W, y: H }],
+    [{ x: W, y: H }, { x: -W, y: H }],
+    [{ x: -W, y: H }, { x: -W, y: -H }],
+    // Inner folded corner crease
+    [{ x: W - F, y: -H }, { x: W - F, y: -H + F }],
+    [{ x: W - F, y: -H + F }, { x: W, y: -H + F }],
+  ];
+  const frame = samplePolylineSegments(segs, FRAME_COUNT, [-0.10, 0, 0.10]);
+
+  // 4 horizontal 3D code-line bars inside the folded document
+  const lines = [
+    { x0: -0.38, x1: 0.08, y: -0.34, row: 0 },
+    { x0: -0.38, x1: 0.38, y: -0.11, row: 1 },
+    { x0: -0.38, x1: 0.38, y: 0.12, row: 2 },
+    { x0: -0.38, x1: 0.26, y: 0.35, row: 3 },
+  ];
+  const zPlanes = [-0.07, 0, 0.07];
+  const core = [];
+  const totalWidth = lines.reduce((sum, l) => sum + (l.x1 - l.x0), 0);
+  let placed = 0;
+
+  for (let li = 0; li < lines.length; li++) {
+    const ln = lines[li];
+    const lineCount =
+      li === lines.length - 1
+        ? CORE_COUNT - placed
+        : Math.round((CORE_COUNT * (ln.x1 - ln.x0)) / totalWidth);
+    placed += lineCount;
+
+    for (let i = 0; i < lineCount; i++) {
+      const zIdx = i % zPlanes.length;
+      const idxInZ = Math.floor(i / zPlanes.length);
+      const nInZ = Math.ceil(lineCount / zPlanes.length);
+      const t = nInZ > 1 ? idxInZ / (nInZ - 1) : 0.5;
+      const dy = (idxInZ % 2 === 0 ? -1 : 1) * 0.022;
+      core.push({
+        x: ln.x0 + (ln.x1 - ln.x0) * t,
+        y: ln.y + dy,
+        z: zPlanes[zIdx],
+        role: 1,
+        dotSlot: 0,
+        rowIdx: ln.row,
+        curveU: t,
+      });
+    }
+  }
+  core.sort((a, b) => a.x * 0.9 + a.y * 0.1 - (b.x * 0.9 + b.y * 0.1));
+
+  return {
+    id: "tool_fs",
+    isEmblem: true,
+    pts: frame.concat(core, buildTightHalo(HALO_COUNT, 1.01, 0.06, 61)),
+  };
+}
+
+function buildWebGlobeTargets() {
+  const R = 0.88;
+  const latDegs = [0, 34, -34, 64, -64];
+  const latWeights = latDegs.map((deg) => Math.cos((deg * Math.PI) / 180));
+  const wSum = latWeights.reduce((a, b) => a + b, 0);
+
+  const frame = [];
+  let framePlaced = 0;
+  for (let li = 0; li < latDegs.length; li++) {
+    const lat = (latDegs[li] * Math.PI) / 180;
+    const count =
+      li === latDegs.length - 1
+        ? FRAME_COUNT - framePlaced
+        : Math.round((FRAME_COUNT * latWeights[li]) / wSum);
+    framePlaced += count;
+
+    const ringR = Math.cos(lat) * R;
+    const y = Math.sin(lat) * R;
+    for (let i = 0; i < count; i++) {
+      const u = i / Math.max(1, count);
+      const lon = u * Math.PI * 2;
+      frame.push({
+        x: Math.cos(lon) * ringR,
+        y,
+        z: Math.sin(lon) * ringR,
+        role: 0,
+        dotSlot: li + 1,
+        rowIdx: -1,
+        curveU: u,
+      });
+    }
+  }
+  frame.sort((a, b) => Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x));
+
+  // 4 full 3D meridian great circles
+  const meridians = [0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4];
+  const core = [];
+  const perMer = Math.floor(CORE_COUNT / meridians.length);
+  for (let mi = 0; mi < meridians.length; mi++) {
+    const lon = meridians[mi];
+    const cl = Math.cos(lon);
+    const sl = Math.sin(lon);
+    const count = mi === meridians.length - 1 ? CORE_COUNT - perMer * (meridians.length - 1) : perMer;
+    for (let i = 0; i < count; i++) {
+      const u = i / Math.max(1, count);
+      const t = u * Math.PI * 2;
+      const horiz = Math.cos(t) * R;
+      core.push({
+        x: horiz * cl,
+        y: Math.sin(t) * R,
+        z: horiz * sl,
+        role: 1,
+        dotSlot: mi + 1,
+        rowIdx: -1,
+        curveU: u,
+      });
+    }
+  }
+  core.sort((a, b) => a.x * 0.9 + a.y * 0.1 - (b.x * 0.9 + b.y * 0.1));
+
+  return {
+    id: "tool_web",
+    isEmblem: true,
+    pts: frame.concat(core, buildTightHalo(HALO_COUNT, 1.02, 0.06, 71)),
+  };
+}
+
+function buildAgentSwarmTargets() {
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const orbR = 0.72;
+  const trackCount = 235;
+  const beamPer = 65; // 3 * 65 = 195 -> 235 + 195 = 430 = FRAME_COUNT
+
+  const frame = [];
+  for (let i = 0; i < trackCount; i++) {
+    const u = i / trackCount;
+    const a = u * Math.PI * 2;
+    const yOff = i % 2 === 0 ? 0.025 : -0.025;
+    frame.push({
+      x: Math.cos(a) * orbR,
+      y: yOff,
+      z: Math.sin(a) * orbR,
+      role: 0,
+      dotSlot: 0,
+      rowIdx: -1,
+      curveU: u,
+    });
+  }
+  for (let b = 0; b < 3; b++) {
+    const a = (b * Math.PI * 2) / 3;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    for (let i = 0; i < beamPer; i++) {
+      const f = i / Math.max(1, beamPer - 1);
+      const r = 0.31 + f * 0.27;
+      frame.push({
+        x: ca * r,
+        y: (i % 2 === 0 ? 1 : -1) * 0.015,
+        z: sa * r,
+        role: 0,
+        dotSlot: b + 1,
+        rowIdx: -1,
+        curveU: f,
+      });
+    }
+  }
+  frame.sort((a, b) => Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x));
+
+  const core = [];
+  // Central hub Fibonacci sphere (225 pts)
+  const hubCount = 225;
+  const hubR = 0.29;
+  for (let i = 0; i < hubCount; i++) {
+    const y0 = 1 - ((i + 0.5) / hubCount) * 2;
+    const r0 = Math.sqrt(Math.max(0, 1 - y0 * y0));
+    const th = golden * i;
+    const rad = i % 5 === 0 ? hubR * 0.62 : hubR;
+    core.push({
+      x: Math.cos(th) * r0 * rad,
+      y: y0 * rad,
+      z: Math.sin(th) * r0 * rad,
+      role: 1,
+      dotSlot: 0,
+      rowIdx: -1,
+      curveU: 0,
+    });
+  }
+  // 3 satellite Fibonacci mini-spheres (80 pts each)
+  const satCount = 80;
+  const satR = 0.14;
+  for (let s = 0; s < 3; s++) {
+    const a = (s * Math.PI * 2) / 3;
+    const cx = Math.cos(a) * orbR;
+    const cz = Math.sin(a) * orbR;
+    for (let i = 0; i < satCount; i++) {
+      const y0 = 1 - ((i + 0.5) / satCount) * 2;
+      const r0 = Math.sqrt(Math.max(0, 1 - y0 * y0));
+      const th = golden * (i + s * 9);
+      const rad = i % 5 === 0 ? satR * 0.62 : satR;
+      core.push({
+        x: cx + Math.cos(th) * r0 * rad,
+        y: y0 * rad,
+        z: cz + Math.sin(th) * r0 * rad,
+        role: 1,
+        dotSlot: s + 1,
+        rowIdx: -1,
+        curveU: 1,
+      });
+    }
+  }
+  core.sort((a, b) => a.x * 0.9 + a.y * 0.1 - (b.x * 0.9 + b.y * 0.1));
+
+  return {
+    id: "tool_agent",
+    isEmblem: true,
+    pts: frame.concat(core, buildTightHalo(HALO_COUNT, 1.02, 0.06, 79)),
+  };
+}
+
+function buildMcpHexTargets() {
+  const R = 0.88;
+  const verts = [];
+  for (let k = 0; k < 6; k++) {
+    const a = -Math.PI * 0.5 + (k * Math.PI) / 3;
+    verts.push({ x: Math.cos(a) * R, y: Math.sin(a) * R });
+  }
+  const segs = [];
+  for (let k = 0; k < 6; k++) {
+    segs.push([verts[k], verts[(k + 1) % 6]]);
+  }
+  const frame = samplePolylineSegments(segs, FRAME_COUNT, [-0.11, 0, 0.11]);
+  const core = buildBitmapCore(GLYPH_BIDIR, CORE_COUNT, 0.44, 0.42, (_c, r) => (r <= 4 ? 1 : 2));
+  return {
+    id: "tool_mcp",
+    isEmblem: true,
+    pts: frame.concat(core, buildTightHalo(HALO_COUNT, 1.02, 0.06, 89)),
+  };
+}
+
 function buildShape(id) {
   switch (id) {
     case "sphere":
@@ -366,7 +760,9 @@ function buildShape(id) {
           buildTightHalo(HALO_COUNT, 1.02, 0.06, 23)
         ),
       };
-    case "tool_call":
+    case "thinking_deep":
+      return buildInfinityLoopTargets();
+    case "tool_shell":
       return {
         id,
         isEmblem: true,
@@ -375,6 +771,14 @@ function buildShape(id) {
           buildTightHalo(HALO_COUNT, 1.02, 0.06, 29)
         ),
       };
+    case "tool_fs":
+      return buildFsDocTargets();
+    case "tool_web":
+      return buildWebGlobeTargets();
+    case "tool_agent":
+      return buildAgentSwarmTargets();
+    case "tool_mcp":
+      return buildMcpHexTargets();
     case "approve":
       return {
         id,
@@ -428,7 +832,12 @@ function getShape(id) {
 // Pre-warm common shapes
 getShape("sphere");
 getShape("thinking");
-getShape("tool_call");
+getShape("thinking_deep");
+getShape("tool_shell");
+getShape("tool_fs");
+getShape("tool_web");
+getShape("tool_agent");
+getShape("tool_mcp");
 
 // ---------------------------------------------------------------------------
 // State Machine & Particle Buffers
@@ -440,6 +849,7 @@ const mState = {
   pendingShape: null,
   pendingSince: 0,
   queuedShape: null,
+  thinkingStartedAt: 0,
   stage: "idle", // "idle" | "morph" | "hold"
   stageStart: 0,
   stageDuration: 0,
@@ -467,6 +877,7 @@ const mState = {
   pSwirlSign: new Float32Array(PARTICLE_COUNT),
   pSize: new Float32Array(PARTICLE_COUNT),
   pSeed: new Float32Array(PARTICLE_COUNT),
+  pCurveU: new Float32Array(PARTICLE_COUNT),
   pRole: new Uint8Array(PARTICLE_COUNT), // 0 = frame, 1 = core, 2 = halo
   pDotSlot: new Uint8Array(PARTICLE_COUNT), // 1..3 = thinking balls, 4 = terminal cursor _
   pRowIdx: new Int8Array(PARTICLE_COUNT),
@@ -489,6 +900,7 @@ function initParticles() {
     mState.toZ[i] = p.z;
 
     mState.pSeed[i] = (i * 0.6180339) % 1;
+    mState.pCurveU[i] = 0;
     mState.pSize[i] = p.role === 2 ? 0.9 + hash01(i, 83) * 0.35 : 1.55 + hash01(i, 83) * 0.72;
     mState.pSwirlSign[i] = hash01(i, 97) > 0.5 ? 1 : -1;
     mState.pRole[i] = p.role;
@@ -502,6 +914,7 @@ function initParticles() {
   mState.targetShape = "sphere";
   mState.pendingShape = null;
   mState.queuedShape = null;
+  mState.thinkingStartedAt = 0;
   mState.stage = "idle";
   mState.fromIsEmblem = false;
   mState.toIsEmblem = false;
@@ -512,6 +925,7 @@ function initParticles() {
 
 export function resetMorphMatrixState() {
   mState.initialized = false;
+  mState.thinkingStartedAt = 0;
 }
 
 function beginMorphStage(destId, now, duration, swirlPower, drag3D) {
@@ -532,6 +946,7 @@ function beginMorphStage(destId, now, duration, swirlPower, drag3D) {
     mState.pToRole[i] = tp.role;
     mState.pDotSlot[i] = tp.dotSlot;
     mState.pRowIdx[i] = tp.rowIdx;
+    mState.pCurveU[i] = tp.curveU || 0;
 
     // Slight staggered launch within frame and core bands for liquid precision
     const bandBias = tp.role === 0 ? (i / FRAME_COUNT) * 0.55 : ((i - FRAME_COUNT) / CORE_COUNT) * 0.65;
@@ -554,27 +969,47 @@ function beginMorphStage(destId, now, duration, swirlPower, drag3D) {
 function resolveDesiredShape(env, isThinking, now) {
   const tr = env.morphTransient;
   if (tr && tr.kind === "error" && now < tr.until) {
+    mState.thinkingStartedAt = 0;
     return "error";
   }
 
   if (env.liveState === "waiting_user") {
+    mState.thinkingStartedAt = 0;
     if (env.waitingReason === "approval") return "approve";
     if (env.waitingReason === "question" || env.waitingReason === "feedback") return "input";
     return "waiting";
   }
 
   if (env.liveState === "tool_running") {
-    return "tool_call";
+    mState.thinkingStartedAt = 0;
+    switch (env.activeToolCategory) {
+      case "FS":
+        return "tool_fs";
+      case "WEB":
+        return "tool_web";
+      case "SUBAGENT":
+        return "tool_agent";
+      case "MCP":
+        return "tool_mcp";
+      case "SHELL":
+      default:
+        return "tool_shell";
+    }
   }
 
   if (tr && tr.kind === "done" && now < tr.until && env.liveState === "idle") {
+    mState.thinkingStartedAt = 0;
     return "done";
   }
 
   if (env.liveState === "thinking" || (env.liveState === "active" && isThinking)) {
-    return "thinking";
+    if (mState.thinkingStartedAt === 0) {
+      mState.thinkingStartedAt = now;
+    }
+    return now - mState.thinkingStartedAt >= DEEP_THINK_THRESHOLD_MS ? "thinking_deep" : "thinking";
   }
 
+  mState.thinkingStartedAt = 0;
   return "sphere";
 }
 
@@ -609,6 +1044,17 @@ function advanceMorphState(desired, now, drag3D) {
         // Direct: emblem -> sphere
         mState.queuedShape = null;
         beginMorphStage("sphere", now, COLLAPSE_DURATION_MS, 0.44, drag3D);
+      } else if (
+        (mState.targetShape === "thinking" && desired === "thinking_deep") ||
+        (mState.targetShape === "thinking_deep" && desired === "thinking")
+      ) {
+        // Direct seamless evolution: ( • • • ) <-> 3D ∞ reasoning loop
+        mState.queuedShape = null;
+        beginMorphStage(desired, now, DEEP_EVOLVE_DURATION_MS, 0.62, drag3D);
+      } else if (isToolShape(mState.targetShape) && isToolShape(desired)) {
+        // Fluid direct handoff between tool emblems without an extra sphere bounce
+        mState.queuedShape = null;
+        beginMorphStage(desired, now, TOOL_SWITCH_DURATION_MS, 0.55, drag3D);
       } else if (mState.targetShape !== "sphere" && desired !== "sphere") {
         // Two-stage hub-and-spoke: emblem A -> fast regroup to sphere -> hold -> emblem B
         mState.queuedShape = desired;
@@ -705,7 +1151,25 @@ function advanceMorphState(desired, now, drag3D) {
 function getShapePalette(shapeId, COLORS) {
   const spark = COLORS.isLight ? COLORS.nodeText : COLORS.sparkCore;
   switch (shapeId) {
-    case "tool_call":
+    case "tool_web":
+      return {
+        primary: COLORS.cyan,
+        hot: COLORS.emeraldText,
+        accent: COLORS.emerald,
+        spark,
+        aura: COLORS.cyan,
+      };
+    case "tool_agent":
+    case "tool_mcp":
+      return {
+        primary: COLORS.emerald,
+        hot: COLORS.cyan,
+        accent: COLORS.cyan,
+        spark,
+        aura: COLORS.emerald,
+      };
+    case "tool_shell":
+    case "tool_fs":
       return {
         primary: COLORS.emerald,
         hot: COLORS.emeraldText,
@@ -733,6 +1197,7 @@ function getShapePalette(shapeId, COLORS) {
         aura: COLORS.cyan,
       };
     case "thinking":
+    case "thinking_deep":
     default:
       return {
         primary: COLORS.amber,
@@ -787,8 +1252,22 @@ export function drawMorphMatrix(ctx, llmNode, now, isThinking, dtScale, env) {
 
   const relDragY = drag3D.rotY - mState.dragBaseY;
   const relDragX = drag3D.rotX - mState.dragBaseX;
-  const emblemYaw = Math.sin(phase * 0.8) * 0.16 + relDragY * 0.9;
-  const emblemPitch = Math.sin(phase * 0.6) * 0.10 + relDragX * 0.9;
+  const isDeepThinking = displayShape === "thinking_deep";
+  const isWebGlobe = displayShape === "tool_web";
+  const isAgentSwarm = displayShape === "tool_agent";
+
+  let emblemYaw = Math.sin(phase * 0.8) * 0.16 + relDragY * 0.9;
+  let emblemPitch = Math.sin(phase * 0.6) * 0.10 + relDragX * 0.9;
+  if (isDeepThinking) {
+    emblemYaw = Math.sin(phase * 0.72) * 0.28 + relDragY * 0.9;
+    emblemPitch = 0.16 + Math.sin(phase * 0.55) * 0.14 + relDragX * 0.9;
+  } else if (isWebGlobe) {
+    emblemYaw = phase * 0.85 + relDragY * 0.9;
+    emblemPitch = 0.30 + Math.sin(phase * 0.5) * 0.08 + relDragX * 0.9;
+  } else if (isAgentSwarm) {
+    emblemYaw = phase * 0.82 + relDragY * 0.9;
+    emblemPitch = 0.44 + Math.sin(phase * 0.5) * 0.08 + relDragX * 0.9;
+  }
 
   const cosYs = Math.cos(sphereYaw);
   const sinYs = Math.sin(sphereYaw);
@@ -957,13 +1436,56 @@ export function drawMorphMatrix(ctx, llmNode, now, isThinking, dtScale, env) {
       const zRelief = rz >= -0.02 ? 1.0 : 0.66;
       const baseA = COLORS.isLight ? 0.86 : 0.82;
 
-      if (role === 0) {
-        // Frame ring or rounded-square window
-        const ang = Math.atan2(py, px);
-        const rimSweep = Math.pow(Math.max(0, Math.sin(ang * 2 - phase * (displayShape === "thinking" ? 2.6 : 1.8)) * 0.5 + 0.5), 3.0);
-        col = rimSweep > 0.62 ? pal.hot : pal.primary;
-        alpha = Math.min(1, baseA * (displayShape === "thinking" ? 0.64 : 0.74) * zRelief * waitBreath + rimSweep * 0.28);
-        sz *= 0.84 + 0.18 * rimSweep;
+      if (isDeepThinking) {
+        // Unframed 3D ∞ reasoning loop with 3 comet-like pulses racing along the ribbon
+        const u = mState.pCurveU[i];
+        let pulse = 0;
+        for (let k = 0; k < 3; k++) {
+          const head = (phase * 0.52 + k / 3) % 1;
+          let dist = head - u;
+          if (dist < 0) dist += 1;
+          if (dist < 0.24) {
+            const tail = 1 - dist / 0.24;
+            pulse = Math.max(pulse, tail * tail);
+          }
+        }
+        const breath = 0.85 + 0.15 * Math.sin(phase * 2.6 + u * Math.PI * 2);
+        const isCacheTint = seed < cacheRatio * 0.35;
+        if (pulse > 0.64) col = pal.spark;
+        else if (pulse > 0.28) col = isCacheTint ? COLORS.cyan : pal.hot;
+        else col = isCacheTint ? COLORS.cyan : pal.primary;
+
+        const layerWeight = role === 0 ? 0.76 : 0.98;
+        alpha = Math.min(1, baseA * layerWeight * zRelief * breath * (0.48 + 0.52 * pulse) + pulse * 0.28);
+        sz *= (role === 0 ? 0.86 : 0.94) + 0.44 * pulse;
+      } else if (role === 0) {
+        // Frame ring, rounded-square, document, globe latitudes, swarm beams, or hexagon
+        if (displayShape === "tool_web") {
+          const u = mState.pCurveU[i];
+          const head = (phase * 0.62 + dotSlot * 0.27) % 1;
+          let d = head - u;
+          if (d < 0) d += 1;
+          const p = d < 0.22 ? Math.pow(1 - d / 0.22, 2) : 0;
+          col = p > 0.6 ? pal.spark : p > 0.25 ? COLORS.emerald : COLORS.cyan;
+          alpha = Math.min(1, baseA * 0.74 * zRelief * (0.58 + 0.42 * p) + p * 0.25);
+          sz *= 0.84 + 0.30 * p;
+        } else if (displayShape === "tool_agent" && dotSlot >= 1 && dotSlot <= 3) {
+          // Bidirectional pulse traveling between hub and satellite
+          const f = mState.pCurveU[i];
+          const ping = (phase * 1.4 + dotSlot * 0.33) % 1;
+          const dist = Math.abs(f - (ping < 0.5 ? ping * 2 : (1 - ping) * 2));
+          const p = dist < 0.22 ? 1 - dist / 0.22 : 0;
+          col = p > 0.6 ? pal.spark : COLORS.cyan;
+          alpha = Math.min(1, baseA * (0.35 + 0.65 * p) * zRelief);
+          sz *= 0.8 + 0.4 * p;
+        } else {
+          const ang = Math.atan2(py, px);
+          const sweepSpeed = displayShape === "thinking" ? 2.6 : displayShape === "tool_mcp" ? 2.8 : 1.8;
+          const rimSweep = Math.pow(Math.max(0, Math.sin(ang * 2 - phase * sweepSpeed) * 0.5 + 0.5), 3.0);
+          col = rimSweep > 0.62 ? pal.hot : pal.primary;
+          alpha = Math.min(1, baseA * (displayShape === "thinking" ? 0.64 : 0.74) * zRelief * waitBreath + rimSweep * 0.28);
+          sz *= 0.84 + 0.18 * rimSweep;
+        }
       } else {
         // Bold center symbol
         let sparkBoost = 0;
@@ -973,7 +1495,7 @@ export function drawMorphMatrix(ctx, llmNode, now, isThinking, dtScale, env) {
           sparkBoost = thinkWave;
           col = thinkWave > 0.66 ? pal.spark : thinkWave > 0.28 ? pal.hot : pal.primary;
           alphaMult = 0.68 + 0.32 * thinkWave;
-        } else if (displayShape === "tool_call") {
+        } else if (displayShape === "tool_shell") {
           if (dotSlot === 4) {
             // Terminal cursor `_` smooth blink
             col = cursorOn ? pal.spark : pal.primary;
@@ -984,6 +1506,47 @@ export function drawMorphMatrix(ctx, llmNode, now, isThinking, dtScale, env) {
             const chevPulse = Math.max(0, Math.sin(phase * 4.2 - px * 2.2) * 0.5 + 0.5);
             sparkBoost = chevPulse * 0.72;
             col = chevPulse > 0.74 ? pal.spark : chevPulse > 0.36 ? pal.hot : pal.primary;
+          }
+        } else if (displayShape === "tool_fs") {
+          // Top-to-bottom scan beam reading/editing the 4 code lines
+          const scanLine = (phase * 2.2) % 4.5;
+          const rowDist = Math.abs(mState.pRowIdx[i] - scanLine);
+          const scan = rowDist < 0.85 ? 1 - rowDist / 0.85 : 0;
+          sparkBoost = scan;
+          col = scan > 0.65 ? pal.spark : scan > 0.28 ? pal.hot : pal.primary;
+          alphaMult = 0.62 + 0.38 * scan;
+        } else if (displayShape === "tool_web") {
+          const u = mState.pCurveU[i];
+          const head = (phase * 0.48 + dotSlot * 0.25) % 1;
+          let d = head - u;
+          if (d < 0) d += 1;
+          const p = d < 0.20 ? Math.pow(1 - d / 0.20, 2) : 0;
+          sparkBoost = p * 0.85;
+          col = p > 0.62 ? pal.spark : p > 0.24 ? COLORS.emerald : COLORS.cyan;
+          alphaMult = 0.64 + 0.36 * p;
+        } else if (displayShape === "tool_agent") {
+          if (dotSlot === 0) {
+            // Central hub breathes warmly
+            const hubPulse = 0.5 + 0.5 * Math.sin(phase * 3.4);
+            sparkBoost = hubPulse * 0.55;
+            col = hubPulse > 0.7 ? pal.spark : COLORS.emerald;
+          } else {
+            // Satellites flare when the radial beam pulse hits them
+            const ping = (phase * 1.4 + dotSlot * 0.33) % 1;
+            const flare = ping > 0.35 && ping < 0.65 ? 1 - Math.abs(ping - 0.5) / 0.15 : 0;
+            sparkBoost = flare * 0.9;
+            col = flare > 0.6 ? pal.spark : COLORS.cyan;
+          }
+        } else if (displayShape === "tool_mcp") {
+          // Bidirectional protocol arrows: top left->right (emerald), bottom right->left (cyan)
+          if (dotSlot === 1) {
+            const w = Math.max(0, Math.sin(px * 4.5 - phase * 5.2) * 0.5 + 0.5);
+            sparkBoost = w * 0.78;
+            col = w > 0.7 ? pal.spark : COLORS.emerald;
+          } else {
+            const w = Math.max(0, Math.sin(px * 4.5 + phase * 5.2) * 0.5 + 0.5);
+            sparkBoost = w * 0.78;
+            col = w > 0.7 ? pal.spark : COLORS.cyan;
           }
         } else if (displayShape === "done") {
           const sweep = Math.max(0, Math.sin(phase * 3.0 - px * 2.4) * 0.5 + 0.5);
@@ -1002,21 +1565,6 @@ export function drawMorphMatrix(ctx, llmNode, now, isThinking, dtScale, env) {
     if (alpha <= 0.02) continue;
     ctx.fillStyle = hexAlpha(col, alpha);
     ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
-  }
-
-  // Optional 3 orbiting cyan satellites when a subagent is active during tool_call
-  if (displayShape === "tool_call" && env.hasSubagent) {
-    const orbR = sphereR * 1.02;
-    for (let s = 0; s < 3; s++) {
-      const a = phase * 2.2 + (s * Math.PI * 2) / 3;
-      const ox = llmNode.x + Math.cos(a) * orbR;
-      const oy = llmNode.y + Math.sin(a) * (orbR * 0.48);
-      const front = Math.sin(a) >= 0;
-      ctx.fillStyle = hexAlpha(COLORS.cyan, front ? 0.94 : 0.36);
-      ctx.beginPath();
-      ctx.arc(ox, oy, front ? 2.6 : 1.7, 0, Math.PI * 2);
-      ctx.fill();
-    }
   }
 
   // Keep standard top LLM ENGINE + model name + THINKING... pill above the 1:1 emblem
