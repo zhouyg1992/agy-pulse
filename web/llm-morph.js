@@ -966,6 +966,22 @@ function beginMorphStage(destId, now, duration, swirlPower, drag3D) {
   mState.swirlPower = swirlPower;
 }
 
+function mapToolCategoryToShape(category) {
+  switch (category) {
+    case "FS":
+      return "tool_fs";
+    case "WEB":
+      return "tool_web";
+    case "SUBAGENT":
+      return "tool_agent";
+    case "MCP":
+      return "tool_mcp";
+    case "SHELL":
+    default:
+      return "tool_shell";
+  }
+}
+
 function resolveDesiredShape(env, isThinking, now) {
   const tr = env.morphTransient;
   if (tr && tr.kind === "error" && now < tr.until) {
@@ -980,21 +996,14 @@ function resolveDesiredShape(env, isThinking, now) {
     return "waiting";
   }
 
-  if (env.liveState === "tool_running") {
+  const holdActive = Boolean(env.morphToolHold && now < env.morphToolHold.until);
+  if (env.liveState === "tool_running" || holdActive) {
     mState.thinkingStartedAt = 0;
-    switch (env.activeToolCategory) {
-      case "FS":
-        return "tool_fs";
-      case "WEB":
-        return "tool_web";
-      case "SUBAGENT":
-        return "tool_agent";
-      case "MCP":
-        return "tool_mcp";
-      case "SHELL":
-      default:
-        return "tool_shell";
-    }
+    const cat =
+      env.liveState === "tool_running"
+        ? env.activeToolCategory || (holdActive ? env.morphToolHold.category : "")
+        : env.morphToolHold.category;
+    return mapToolCategoryToShape(cat);
   }
 
   if (tr && tr.kind === "done" && now < tr.until && env.liveState === "idle") {
@@ -1029,7 +1038,7 @@ function advanceMorphState(desired, now, drag3D) {
     if (mState.pendingShape !== desired) {
       mState.pendingShape = desired;
       mState.pendingSince = now;
-    } else if (now - mState.pendingSince >= DEBOUNCE_MS) {
+    } else if (now - mState.pendingSince >= (isToolShape(desired) ? 20 : DEBOUNCE_MS)) {
       mState.pendingShape = null;
 
       if (mState.stage === "morph" && mState.targetShape === "sphere" && mState.queuedShape !== null) {

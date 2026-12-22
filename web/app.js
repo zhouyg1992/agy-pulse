@@ -57,6 +57,7 @@ const state = {
   activeTools: new Map(), // category -> { name, expiresAt }
   lastToolCategory: "",
   pendingToolCategories: [],
+  morphToolHold: null, // { category: string, until: number }
   llmThinkingUntil: 0,
   morphTransient: null, // { kind: "done" | "error", until: number }
   theme: savedTheme,
@@ -254,6 +255,9 @@ const SATELLITES = [
 
 function classifyTool(name) {
   const n = (name || "").toLowerCase();
+  if (n.startsWith("mcp_") || n.startsWith("mcp-")) {
+    return "MCP";
+  }
   if (
     n.includes("write_stdin") ||
     n.includes("exec_command") ||
@@ -1575,6 +1579,7 @@ function drawLLMEngine(ctx, llmNode, now, isThinking) {
       liveState: state.liveState,
       waitingReason: state.waitingReason,
       morphTransient: state.morphTransient,
+      morphToolHold: state.morphToolHold,
       hasSubagent,
       activeToolCategory,
       canvasW,
@@ -1812,6 +1817,7 @@ function triggerStepAnimation(step) {
     const sess = currentSession();
     const isCodex = step.provider === "codex" || (sess && sess.provider === "codex");
     state.morphTransient = null;
+    state.morphToolHold = null;
     state.pendingToolCategories = [];
     state.llmThinkingUntil = now + 1800;
     state.lastActivityText = isCodex ? "Prompt sent to Codex" : "Prompt sent to AGY orchestrator";
@@ -1838,6 +1844,7 @@ function triggerStepAnimation(step) {
     if (step.toolCalls && step.toolCalls.length > 0) {
       state.pendingToolCategories = step.toolCalls.map((tc) => classifyTool(tc.name));
       state.lastToolCategory = state.pendingToolCategories[0] || "";
+      state.morphToolHold = { category: state.lastToolCategory, until: now + 1350 };
       step.toolCalls.forEach((tc, idx) => {
         const cat = classifyTool(tc.name);
         state.activeTools.set(cat, { name: tc.name, expiresAt: now + 2600 });
@@ -1850,6 +1857,7 @@ function triggerStepAnimation(step) {
       state.lastActivityText = `Dispatching ${step.toolCalls.map((t) => t.name).slice(0, 3).join(", ")}`;
     } else {
       state.pendingToolCategories = [];
+      state.morphToolHold = null;
       state.morphTransient = { kind: "done", until: now + 1650 };
       setTimeout(() => {
         spawnParticleBurst("agy", "user", COLORS.cyan, 1, 0, 0.028, 2.4, {
@@ -1865,7 +1873,13 @@ function triggerStepAnimation(step) {
     if (pendingIdx >= 0) {
       state.pendingToolCategories.splice(pendingIdx, 1);
     }
-    state.lastToolCategory = state.pendingToolCategories.length > 0 ? state.pendingToolCategories[0] : cat;
+    if (state.pendingToolCategories.length > 0) {
+      state.lastToolCategory = state.pendingToolCategories[0];
+      state.morphToolHold = { category: state.lastToolCategory, until: now + 1250 };
+    } else {
+      state.lastToolCategory = cat;
+      // Intentionally keep any active morphToolHold so fast batched calls finish their visual dwell.
+    }
     state.activeTools.set(cat, { name: step.matchedTool || "tool", expiresAt: now + 1800 });
     state.lastActivityText = `Tool ${step.matchedTool || "result"} returned → feeding back to LLM`;
     audio.playToolReturn({ category: cat, isError: false, durationMs: step.durationMs || 0 });
@@ -1895,7 +1909,10 @@ function triggerHookAnimation(hook) {
       const cat = classifyTool(hook.toolName);
       state.lastToolCategory = cat;
       if (hook.error) {
+        state.morphToolHold = null;
         state.morphTransient = { kind: "error", until: now + 2000 };
+      } else if (!(state.morphToolHold && state.morphToolHold.until > now + 400 && state.morphToolHold.category === cat)) {
+        state.morphToolHold = { category: cat, until: now + 1200 };
       }
       state.activeTools.set(cat, { name: hook.toolName || "tool", expiresAt: now + 2400 });
       state.lastActivityText = `Hook: ${hook.toolName || "tool"} completed`;
@@ -1912,6 +1929,7 @@ function triggerHookAnimation(hook) {
       break;
     case "Stop":
       state.llmThinkingUntil = 0;
+      state.morphToolHold = null;
       state.pendingToolCategories = [];
       if (!(state.morphTransient && state.morphTransient.kind === "done" && state.morphTransient.until > now)) {
         state.morphTransient = { kind: "done", until: now + 1500 };
@@ -2522,11 +2540,24 @@ let selectSeq = 0;
 function applySessionDetail(detail) {
   state.activeSessionId = detail.summary.id;
   state.morphTransient = null;
-  state.lastToolCategory = "";
+  state.morphToolHold = null;
   state.pendingToolCategories = [];
-  setLiveState(detail.summary.liveState || "idle", detail.summary.waitingReason || "");
+  const nextLiveState = detail.summary.liveState || "idle";
+  let restoredToolCat = "";
+  const detailSteps = detail.steps || [];
+  if (nextLiveState === "tool_running") {
+    for (let i = detailSteps.length - 1; i >= 0; i--) {
+      const s = detailSteps[i];
+      if (s.kind === "llm_turn" && s.toolCalls && s.toolCalls.length > 0) {
+        restoredToolCat = classifyTool(s.toolCalls[0].name);
+        break;
+      }
+    }
+  }
+  state.lastToolCategory = restoredToolCat;
+  setLiveState(nextLiveState, detail.summary.waitingReason || "");
   state.modelName = detail.summary.model || "—";
-  state.steps = detail.steps || [];
+  state.steps = detailSteps;
   state.hooks = detail.hooks || [];
   state.telemetry = detail.telemetry || detail.summary.telemetry || null;
   state.lastActivityText = detail.summary.lastActivity || "Synced session history";
@@ -2583,6 +2614,7 @@ function stopReplayAndSim() {
   }
   state.replayTimers = [];
   state.morphTransient = null;
+  state.morphToolHold = null;
   state.lastToolCategory = "";
   state.pendingToolCategories = [];
   if (state.simulating) {
